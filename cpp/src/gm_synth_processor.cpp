@@ -213,6 +213,16 @@ int GMSynthProcessor::getChannelProgram (int channel) const
     return 0;
 }
 
+void GMSynthProcessor::setChannelSamplerEnabled (int channel, bool enabled)
+{
+    if (channel >= 0 && channel < kMaxChannels)
+    {
+        channels[channel].samplerEnabled = enabled;
+        if (enabled && synth != nullptr)
+            fluid_synth_all_notes_off (synth, channel);
+    }
+}
+
 void GMSynthProcessor::playNote (int channel, int note, int velocity)
 {
     if (synth && channel >= 0 && channel < kMaxChannels)
@@ -274,6 +284,8 @@ void GMSynthProcessor::sendMidiToSynth (const juce::MidiBuffer& midiMessages)
         const auto message = metadata.getMessage();
         const int ch = message.getChannel() - 1; // JUCE channels are 1-based
         if (ch < 0 || ch >= kMaxChannels)
+            continue;
+        if (channels[ch].samplerEnabled)
             continue;
 
         if (message.isNoteOn())

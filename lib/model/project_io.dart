@@ -20,6 +20,9 @@ class ProjectIO {
       'solo': track.solo,
       'volume': track.volume,
       'pan': track.pan,
+      if (track.samplePath != null) 'samplePath': track.samplePath,
+      if (track.sampleName != null) 'sampleName': track.sampleName,
+      if (track.rootPitch != 60) 'rootPitch': track.rootPitch,
       'notes': track.notes.map(_noteToJson).toList(),
     };
   }
@@ -38,6 +41,9 @@ class ProjectIO {
       solo: json['solo'] as bool? ?? false,
       volume: json['volume'] as int? ?? 100,
       pan: json['pan'] as int? ?? 0,
+      samplePath: json['samplePath'] as String?,
+      sampleName: json['sampleName'] as String?,
+      rootPitch: (json['rootPitch'] as int? ?? 60).clamp(0, 127),
       notes: ((json['notes'] as List<dynamic>?) ?? [])
           .map((e) => _noteFromJson(e as Map<String, dynamic>))
           .toList(),

@@ -1,13 +1,23 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../input/daw_input.dart';
+import '../model/gm_instruments.dart';
 import '../model/project.dart';
 import '../ui/daw_theme.dart';
 import '../ui/focus_manager.dart' as focus_mgr;
+import 'lmms_widgets.dart';
 import 'roll_layout.dart';
+
+/// An effect slot inside an LMMS FX-Mixer channel rack.
+class FxEffectSlot {
+  final String name;
+  bool enabled;
+  double wet; // 0..1
+
+  FxEffectSlot({required this.name, this.enabled = true, this.wet = 0.35});
+}
 
 /// Each channel strip in the mixer.
 class MixerChannel {
@@ -19,10 +29,15 @@ class MixerChannel {
   bool solo = false;
   bool recArm = false;
   final List<double> sends = [0.0, 0.0]; // send levels 0..1
-  int? program; // MIDI program
-  int? bank; // MIDI bank
+  int? program;
+  int? bank;
+  final List<FxEffectSlot> effects;
 
-  MixerChannel({required this.name, required this.color});
+  MixerChannel({
+    required this.name,
+    required this.color,
+    List<FxEffectSlot>? effects,
+  }) : effects = effects ?? [];
 }
 
 class MixerView extends StatefulWidget {
@@ -31,7 +46,12 @@ class MixerView extends StatefulWidget {
   final ViewMode view;
   final focus_mgr.FocusManager focusManager;
   final DawAccent accent;
+  final bool isPlaying;
+  final int playCol;
   final ValueChanged<MixerChannel>? onChannelChanged;
+  final ValueChanged<double>? onMasterVolumeChanged;
+  final void Function(int trackIndex, int volume, int pan, bool mute, bool solo)?
+      onTrackSync;
 
   const MixerView({
     super.key,
@@ -40,7 +60,11 @@ class MixerView extends StatefulWidget {
     required this.view,
     required this.focusManager,
     required this.accent,
+    this.isPlaying = false,
+    this.playCol = 0,
     this.onChannelChanged,
+    this.onMasterVolumeChanged,
+    this.onTrackSync,
   });
 
   @override
@@ -48,501 +72,677 @@ class MixerView extends StatefulWidget {
 }
 
 class _MixerViewState extends State<MixerView> {
-  late final List<MixerChannel> _channels;
+  static const List<Color> _stripColors = [
+    Color(0xFF10D868),
+    Color(0xFF42C4E8),
+    Color(0xFFE5A93B),
+    Color(0xFFE05263),
+    Color(0xFFA77BFF),
+    Color(0xFF28B89A),
+    Color(0xFFE67E22),
+    Color(0xFF6B8AE8),
+  ];
 
-  @override
-  void initState() {
-    super.initState();
-    // Create channels: master + one per track
-    _channels = [
-      MixerChannel(name: 'MASTER', color: const Color(0xFF666666)),
-      MixerChannel(name: 'Track 1', color: const Color(0xFF4A90D9)),
-      MixerChannel(name: 'Track 2', color: const Color(0xFFE67E22)),
-      MixerChannel(name: 'Track 3', color: const Color(0xFF27AE60)),
-      MixerChannel(name: 'Track 4', color: const Color(0xFFE74C3C)),
-      MixerChannel(name: 'Track 5', color: const Color(0xFF8E44AD)),
-      MixerChannel(name: 'Track 6', color: const Color(0xFF16A085)),
-      MixerChannel(name: 'Track 7', color: const Color(0xFFD35400)),
-      MixerChannel(name: 'Track 8', color: const Color(0xFF2C3E50)),
+  static const List<String> _availableEffects = [
+    '3-Band EQ',
+    'Calf Reverb',
+    'StereoEnhancer',
+    'Echo Delay',
+    'Compressor',
+    'Chorus',
+  ];
+
+  late final List<MixerChannel> _channels = _buildInitialChannels();
+  int _selectedChannel = 0;
+  bool _showFxDrawer = false;
+
+  List<MixerChannel> _buildInitialChannels() {
+    return [
+      MixerChannel(
+        name: 'MASTER',
+        color: DawColors.lmmsGreen,
+        effects: [
+          FxEffectSlot(name: 'Master Limiter', enabled: true, wet: 0.45),
+          FxEffectSlot(name: '3-Band EQ', enabled: true, wet: 0.50),
+        ],
+      ),
+      for (var i = 0; i < 8; i++)
+        MixerChannel(
+          name: i < widget.project.tracks.length
+              ? widget.project.tracks[i].name
+              : 'FX ${i + 1}',
+          color: _stripColors[i % _stripColors.length],
+          effects: i == 0
+              ? [FxEffectSlot(name: 'Calf Reverb', enabled: true, wet: 0.28)]
+              : [],
+        ),
     ];
   }
 
-  void _notifyChange(MixerChannel ch) {
+  void _syncFromProject() {
+    for (var i = 0; i < widget.project.tracks.length; i++) {
+      final track = widget.project.tracks[i];
+      if (i + 1 >= _channels.length) {
+        _channels.add(
+          MixerChannel(
+            name: track.name,
+            color: _stripColors[i % _stripColors.length],
+          ),
+        );
+      }
+      final ch = _channels[i + 1];
+      ch.mute = track.mute;
+      ch.solo = track.solo;
+      ch.pan = (track.pan / 64.0).clamp(-1.0, 1.0);
+      ch.program = track.instrument;
+    }
+  }
+
+  void _notifyChange(int index, MixerChannel ch) {
     widget.onChannelChanged?.call(ch);
+    if (index == 0) {
+      final norm = ((ch.gain + 60.0) / 72.0).clamp(0.0, 1.0);
+      widget.onMasterVolumeChanged?.call(norm);
+    } else if (index - 1 < widget.project.tracks.length) {
+      final vol = (((ch.gain + 60.0) / 72.0) * 127).round().clamp(0, 127);
+      final pan = (ch.pan * 63).round().clamp(-64, 63);
+      widget.onTrackSync?.call(index - 1, vol, pan, ch.mute, ch.solo);
+    }
+  }
+
+  double _meterLevelFor(int index) {
+    if (!widget.isPlaying) return 0.04;
+    final ch = _channels[index];
+    if (ch.mute) return 0.0;
+    final gainFactor = ((ch.gain + 60.0) / 72.0).clamp(0.0, 1.0);
+    if (index == 0) {
+      final active = widget.project.tracks
+          .where((t) => !t.mute && t.notes.any((n) => n.contains(widget.playCol)))
+          .length;
+      final pulse = active > 0 ? 0.72 + (widget.playCol % 3) * 0.08 : 0.25;
+      return (pulse * gainFactor).clamp(0.05, 0.96);
+    }
+    final tIdx = index - 1;
+    if (tIdx >= widget.project.tracks.length) return 0.04;
+    final track = widget.project.tracks[tIdx];
+    final hit = track.notes.any((n) => n.contains(widget.playCol));
+    final base = hit ? 0.84 : (0.18 + ((widget.playCol + index) % 4) * 0.05);
+    return (base * gainFactor).clamp(0.02, 0.95);
   }
 
   @override
   Widget build(BuildContext context) {
-    final w = widget.layout.width;
-    final h = widget.layout.height;
-
+    _syncFromProject();
     return focus_mgr.FocusableWidget(
       key: const Key('mixer-root'),
       view: widget.view,
       child: Container(
-        width: w.toDouble(),
-        height: h.toDouble(),
         color: DawColors.bg,
-        child: Column(
-          children: [
-            _buildHeader(),
-            Expanded(
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                children: List.generate(_channels.length, (i) => _buildChannelStrip(i)),
-              ),
-            ),
-            _buildFooter(),
-          ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final showSideRack = constraints.maxWidth >= 560;
+            return Column(
+              children: [
+                _buildHeader(showSideRack),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: ListView.builder(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.all(8),
+                          itemCount: _channels.length,
+                          itemBuilder: (context, i) => _buildChannelStrip(i),
+                        ),
+                      ),
+                      if (showSideRack || _showFxDrawer)
+                        _buildFxRack(compact: !showSideRack),
+                    ],
+                  ),
+                ),
+                _buildFooter(),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _buildHeader() {
+  Widget _buildHeader(bool wide) {
+    final selected = _channels[_selectedChannel];
     return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      color: DawColors.panelBg,
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: const BoxDecoration(
+        color: DawColors.surfaceAlt,
+        border: Border(bottom: BorderSide(color: DawColors.borderDark)),
+      ),
       child: Row(
         children: [
-          Text('MIXER', style: DawFonts.uiSmall.copyWith(color: DawColors.textMuted)),
-          const SizedBox(width: 16),
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _headerCell('GAIN', 80),
-                  _headerCell('PAN', 60),
-                  _headerCell('M', 24),
-                  _headerCell('S', 24),
-                  _headerCell('R', 24),
-                  _headerCell('SEND A', 70),
-                  _headerCell('SEND B', 70),
-                  _headerCell('PROG', 50),
-                ],
-              ),
+          Icon(Icons.tune_rounded, size: 15, color: widget.accent.accent),
+          const SizedBox(width: 6),
+          Text(
+            'FX-MIXER',
+            style: DawFonts.mono(
+              size: 11,
+              weight: FontWeight.w700,
+              color: DawColors.text,
             ),
           ),
+          const SizedBox(width: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: lmmsBevelDecoration(color: DawColors.lcdBg, recessed: true),
+            child: Text(
+              'CH ${_selectedChannel == 0 ? 'M' : _selectedChannel}: ${selected.name}',
+              style: DawFonts.mono(size: 9.5, color: widget.accent.accent),
+            ),
+          ),
+          const Spacer(),
+          if (!wide)
+            GestureDetector(
+              onTap: () => setState(() => _showFxDrawer = !_showFxDrawer),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: lmmsBevelDecoration(
+                  color: _showFxDrawer ? widget.accent.accent.withValues(alpha: 0.2) : DawColors.surface,
+                  borderColor: _showFxDrawer ? widget.accent.accent : DawColors.border,
+                ),
+                child: Text(
+                  'FX RACK (${selected.effects.length})',
+                  style: DawFonts.mono(
+                    size: 9,
+                    weight: FontWeight.w700,
+                    color: _showFxDrawer ? widget.accent.accent : DawColors.textDim,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
-    );
-  }
-
-  Widget _headerCell(String text, double width) {
-    return SizedBox(
-      width: width,
-      child: Text(text, style: DawFonts.uiSmall.copyWith(color: DawColors.textMuted), textAlign: TextAlign.center),
     );
   }
 
   Widget _buildChannelStrip(int index) {
     final ch = _channels[index];
     final isMaster = index == 0;
-    final focusNode = FocusNode();
+    final selected = index == _selectedChannel;
+    final level = _meterLevelFor(index);
+    final displayName = (index > 0 && index - 1 < widget.project.tracks.length)
+        ? widget.project.tracks[index - 1].name
+        : ch.name;
 
-    return focus_mgr.FocusableWidget(
+    return GestureDetector(
       key: Key('channel-$index'),
-      view: widget.view,
-      focusNode: focusNode,
-      onFocus: () => widget.focusManager.register(focusNode, widget.view),
-      onBlur: () => widget.focusManager.unregister(focusNode),
+      behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _selectedChannel = index),
       child: Container(
-        width: isMaster ? 140 : 110,
-        margin: const EdgeInsets.only(right: 8),
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: DawColors.panelBg,
-          border: Border.all(color: ch.color.withValues(alpha: 0.3)),
-          borderRadius: BorderRadius.circular(6),
+        width: isMaster ? 128 : 104,
+        margin: EdgeInsets.only(right: isMaster ? 10 : 6),
+        padding: const EdgeInsets.all(7),
+        decoration: lmmsBevelDecoration(
+          color: selected ? DawColors.surfaceHi : DawColors.surface,
+          borderColor: selected ? widget.accent.accent : ch.color.withValues(alpha: 0.35),
+          radius: 4,
         ),
         child: SingleChildScrollView(
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
             children: [
-            // Name
-            Text(
-              ch.name,
-              style: DawFonts.uiBold.copyWith(color: ch.color, fontSize: 11),
-              overflow: TextOverflow.ellipsis,
-            ),
-            const SizedBox(height: 8),
-            // Gain fader
-            _Fader(
-              value: ch.gain,
-              min: -60,
-              max: 12,
-              label: 'dB',
-              color: ch.color,
-              onChanged: (v) => setState(() {
-                ch.gain = v;
-                _notifyChange(ch);
-              }),
-            ),
-            // Pan knob
-            _Knob(
-              value: (ch.pan + 1) / 2,
-              label: ch.pan == 0 ? 'C' : (ch.pan < 0 ? 'L${(ch.pan.abs() * 100).round()}' : 'R${(ch.pan * 100).round()}'),
-              color: ch.color,
-              onChanged: (v) => setState(() {
-                ch.pan = (v * 2) - 1;
-                _notifyChange(ch);
-              }),
-            ),
-            // M/S/R buttons
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                _ToggleButton(label: 'M', active: ch.mute, color: Colors.red, onTap: () => setState(() => ch.mute = !ch.mute)),
-                _ToggleButton(label: 'S', active: ch.solo, color: Colors.yellow, onTap: () => setState(() => ch.solo = !ch.solo)),
-                _ToggleButton(label: 'R', active: ch.recArm, color: Colors.red, onTap: () => setState(() => ch.recArm = !ch.recArm)),
-              ],
-            ),
-            // Sends
-            Row(
-              children: [
-                _MiniFader(value: ch.sends[0], label: 'A', color: Colors.cyan, onChanged: (v) => setState(() => ch.sends[0] = v)),
-                _MiniFader(value: ch.sends[1], label: 'B', color: Colors.purple, onChanged: (v) => setState(() => ch.sends[1] = v)),
-              ],
-            ),
-            _ProgramSelect(
-              program: ch.program,
-              bank: ch.bank,
-              onChanged: (p, b) => setState(() { ch.program = p; ch.bank = b; _notifyChange(ch); }),
-            ),
-          ],
+              // Strip index + color header
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                decoration: BoxDecoration(
+                  color: DawColors.lcdBg,
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border(
+                    top: BorderSide(color: ch.color, width: 2.5),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      isMaster ? 'M' : '$index',
+                      style: DawFonts.mono(
+                        size: 9,
+                        weight: FontWeight.w700,
+                        color: ch.color,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: DawFonts.body(
+                          size: 10,
+                          weight: FontWeight.w700,
+                          color: DawColors.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              // Pan knob + M/S/R LEDs
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  LmmsKnob(
+                    value: (ch.pan + 1) / 2,
+                    defaultValue: 0.5,
+                    size: 28,
+                    color: DawColors.lmmsCyan,
+                    valueText: ch.pan.abs() < 0.05
+                        ? 'C'
+                        : (ch.pan < 0
+                              ? 'L${(ch.pan.abs() * 100).round()}'
+                              : 'R${(ch.pan * 100).round()}'),
+                    onChanged: (v) => setState(() {
+                      ch.pan = (v * 2) - 1;
+                      _notifyChange(index, ch);
+                    }),
+                  ),
+                  Column(
+                    children: [
+                      LmmsLedButton(
+                        label: 'M',
+                        active: ch.mute,
+                        activeColor: DawColors.lmmsRed,
+                        width: 22,
+                        height: 16,
+                        onTap: () => setState(() {
+                          ch.mute = !ch.mute;
+                          _notifyChange(index, ch);
+                        }),
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          LmmsLedButton(
+                            label: 'S',
+                            active: ch.solo,
+                            activeColor: DawColors.lmmsAmber,
+                            width: 18,
+                            height: 15,
+                            fontSize: 8,
+                            onTap: () => setState(() {
+                              ch.solo = !ch.solo;
+                              _notifyChange(index, ch);
+                            }),
+                          ),
+                          const SizedBox(width: 2),
+                          LmmsLedButton(
+                            label: 'R',
+                            active: ch.recArm,
+                            activeColor: DawColors.lmmsRed,
+                            width: 18,
+                            height: 15,
+                            fontSize: 8,
+                            onTap: () => setState(() => ch.recArm = !ch.recArm),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              // Fader + dual stereo LED meters
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _LmmsFader(
+                    value: ch.gain,
+                    min: -60,
+                    max: 12,
+                    color: isMaster ? widget.accent.accent : ch.color,
+                    onChanged: (v) => setState(() {
+                      ch.gain = v;
+                      _notifyChange(index, ch);
+                    }),
+                  ),
+                  const SizedBox(width: 6),
+                  LmmsMeter(level: level, width: 9, height: 112),
+                  const SizedBox(width: 2),
+                  LmmsMeter(
+                    level: (level * 0.94).clamp(0.0, 1.0),
+                    width: 9,
+                    height: 112,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              // Sends A & B + routing badge
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  LmmsKnob(
+                    value: ch.sends[0],
+                    defaultValue: 0.0,
+                    size: 22,
+                    color: DawColors.lmmsCyan,
+                    label: 'SND1',
+                    onChanged: (v) => setState(() => ch.sends[0] = v),
+                  ),
+                  LmmsKnob(
+                    value: ch.sends[1],
+                    defaultValue: 0.0,
+                    size: 22,
+                    color: const Color(0xFFA77BFF),
+                    label: 'SND2',
+                    onChanged: (v) => setState(() => ch.sends[1] = v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 4),
+                decoration: lmmsBevelDecoration(
+                  color: DawColors.lcdBg,
+                  recessed: true,
+                  radius: 2,
+                ),
+                child: Text(
+                  isMaster
+                      ? 'OUT · MAIN'
+                      : (ch.program != null
+                            ? gmProgramName(ch.program!)
+                            : '-> MASTER'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: DawFonts.mono(size: 7.5, color: DawColors.textFaint),
+                ),
+              ),
+            ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildFxRack({bool compact = false}) {
+    final ch = _channels[_selectedChannel];
+    return Container(
+      width: compact ? 185 : 225,
+      decoration: const BoxDecoration(
+        color: DawColors.surface,
+        border: Border(left: BorderSide(color: DawColors.borderDark, width: 1.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            color: DawColors.surfaceAlt,
+            child: Row(
+              children: [
+                Icon(Icons.auto_fix_high, size: 13, color: widget.accent.accent),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    'FX CHAIN',
+                    style: DawFonts.mono(
+                      size: 9.5,
+                      weight: FontWeight.w700,
+                      color: DawColors.text,
+                    ),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Add Effect',
+                  color: DawColors.surfaceAlt,
+                  onSelected: (fx) {
+                    setState(() {
+                      ch.effects.add(FxEffectSlot(name: fx));
+                    });
+                  },
+                  itemBuilder: (_) => [
+                    for (final fx in _availableEffects)
+                      PopupMenuItem<String>(
+                        value: fx,
+                        height: 30,
+                        child: Text(
+                          fx,
+                          style: DawFonts.body(size: 11, color: DawColors.text),
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: lmmsBevelDecoration(
+                      color: DawColors.surface,
+                      radius: 3,
+                    ),
+                    child: Text(
+                      '+ FX',
+                      style: DawFonts.mono(
+                        size: 8.5,
+                        weight: FontWeight.w700,
+                        color: widget.accent.accent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ch.effects.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Text(
+                        'No effects on ${ch.name}.\nTap + FX to insert.',
+                        textAlign: TextAlign.center,
+                        style: DawFonts.body(
+                          size: 10,
+                          color: DawColors.textFaint,
+                        ),
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(6),
+                    itemCount: ch.effects.length,
+                    itemBuilder: (_, i) {
+                      final fx = ch.effects[i];
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 5),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 5,
+                        ),
+                        decoration: lmmsBevelDecoration(
+                          color: DawColors.lcdBg,
+                          recessed: true,
+                          borderColor: fx.enabled
+                              ? widget.accent.accent.withValues(alpha: 0.45)
+                              : DawColors.borderDark,
+                        ),
+                        child: Row(
+                          children: [
+                            LmmsLedButton(
+                              label: 'ON',
+                              active: fx.enabled,
+                              activeColor: widget.accent.accent,
+                              width: 24,
+                              height: 18,
+                              fontSize: 7.5,
+                              onTap: () =>
+                                  setState(() => fx.enabled = !fx.enabled),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                fx.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: DawFonts.body(
+                                  size: 10,
+                                  weight: FontWeight.w600,
+                                  color: fx.enabled
+                                      ? DawColors.text
+                                      : DawColors.textFaint,
+                                ),
+                              ),
+                            ),
+                            LmmsKnob(
+                              value: fx.wet,
+                              size: 22,
+                              color: widget.accent.accent,
+                              onChanged: (v) => setState(() => fx.wet = v),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              onTap: () =>
+                                  setState(() => ch.effects.removeAt(i)),
+                              child: const Icon(
+                                Icons.close,
+                                size: 12,
+                                color: DawColors.textFaint,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildFooter() {
     return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      color: DawColors.panelBg,
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: const BoxDecoration(
+        color: DawColors.surfaceAlt,
+        border: Border(top: BorderSide(color: DawColors.borderDark)),
+      ),
       child: Row(
         children: [
-          Text('Master', style: DawFonts.uiBold.copyWith(color: widget.accent.accent)),
+          Text(
+            'Master: ${_channels.first.gain.toStringAsFixed(1)} dB',
+            style: DawFonts.mono(size: 9.5, color: widget.accent.accent),
+          ),
           const Spacer(),
-          Text('CPU: 12%', style: DawFonts.uiSmall.copyWith(color: DawColors.textMuted)),
+          Text(
+            '${widget.project.tracks.length} ACTIVE TRACKS',
+            style: DawFonts.mono(size: 9, color: DawColors.textDim),
+          ),
         ],
       ),
     );
   }
 }
 
-/// Vertical fader with dB scale.
-class _Fader extends StatefulWidget {
+class _LmmsFader extends StatelessWidget {
   final double value;
   final double min;
   final double max;
-  final String label;
   final Color color;
   final ValueChanged<double> onChanged;
 
-  const _Fader({
+  const _LmmsFader({
     required this.value,
     required this.min,
     required this.max,
-    required this.label,
     required this.color,
     required this.onChanged,
   });
 
   @override
-  State<_Fader> createState() => _FaderState();
-}
-
-class _FaderState extends State<_Fader> {
-  late double _dragValue;
-
-  @override
-  void initState() {
-    super.initState();
-    _dragValue = widget.value;
-  }
-
-  @override
   Widget build(BuildContext context) {
-    const trackHeight = 120.0;
-    final norm = (_dragValue - widget.min) / (widget.max - widget.min);
-    final thumbTop = trackHeight * (1 - norm);
+    const trackH = 112.0;
+    final norm = ((value - min) / (max - min)).clamp(0.0, 1.0);
+    final thumbTop = (trackH - 14) * (1 - norm);
 
-    return SizedBox(
-      width: 40,
-      height: trackHeight + 24,
-      child: Stack(
-        children: [
-          // Track
-          Center(
-            child: Container(
-              width: 8,
-              height: trackHeight,
-              decoration: BoxDecoration(
-                color: DawColors.bg,
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: DawColors.border),
-              ),
-            ),
-          ),
-          // Fill
-          Center(
-            child: Align(
-              alignment: Alignment.bottomCenter,
-              child: Container(
-                width: 8,
-                height: trackHeight * norm,
-                decoration: BoxDecoration(
-                  color: widget.color,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-              ),
-            ),
-          ),
-          // Thumb
-          Positioned(
-            left: 0,
-            right: 0,
-            top: thumbTop - 8,
-            child: Center(
-              child: GestureDetector(
-                onVerticalDragUpdate: (d) {
-                  final newNorm = (_dragValue - widget.min) / (widget.max - widget.min) - d.delta.dy / 120;
-                  setState(() => _dragValue = (widget.min + newNorm.clamp(0.0, 1.0) * (widget.max - widget.min)).roundToDouble());
-                  widget.onChanged(_dragValue);
-                },
-                child: Container(
-                  width: 24,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    color: widget.color,
-                    borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: Colors.black26),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // Value label
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Text('${_dragValue.round()}${widget.label}', style: DawFonts.mono10.copyWith(color: widget.color), textAlign: TextAlign.center),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Rotary knob widget.
-class _Knob extends StatefulWidget {
-  final double value; // 0..1
-  final String label;
-  final Color color;
-  final ValueChanged<double> onChanged;
-
-  const _Knob({required this.value, required this.label, required this.color, required this.onChanged});
-
-  @override
-  State<_Knob> createState() => _KnobState();
-}
-
-class _KnobState extends State<_Knob> {
-  double _angle = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _angle = widget.value * 270 - 135; // -135 to +135
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 60,
-      height: 60,
-      child: GestureDetector(
-        onVerticalDragUpdate: (d) {
-          setState(() {
-            _angle = (_angle - d.delta.dy * 2).clamp(-135.0, 135.0);
-            widget.onChanged((_angle + 135) / 270);
-          });
-        },
-        child: CustomPaint(
-          size: const Size(60, 60),
-          painter: _KnobPainter(angle: _angle, color: widget.color),
-          child: Center(
-            child: Text(widget.label, style: DawFonts.mono10.copyWith(color: widget.color)),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _KnobPainter extends CustomPainter {
-  final double angle;
-  final Color color;
-
-  _KnobPainter({required this.angle, required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2 - 4;
-
-    // Track
-    final trackPaint = Paint()
-      ..color = DawColors.border
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -135 * math.pi / 180,
-      270 * math.pi / 180,
-      false,
-      trackPaint,
-    );
-
-    // Value arc
-    final valuePaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius),
-      -135 * math.pi / 180,
-      (angle + 135) * math.pi / 180,
-      false,
-      valuePaint,
-    );
-
-    // Indicator line
-    final indicatorPaint = Paint()
-      ..color = color
-      ..strokeWidth = 2;
-    final rad = (angle + 90) * math.pi / 180;
-    canvas.drawLine(
-      center,
-      center + Offset(math.cos(rad) * (radius - 6), math.sin(rad) * (radius - 6)),
-      indicatorPaint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => oldDelegate is _KnobPainter && oldDelegate.angle != angle;
-}
-
-class _ToggleButton extends StatelessWidget {
-  final String label;
-  final bool active;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _ToggleButton({required this.label, required this.active, required this.color, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(
-          color: active ? color : DawColors.bg,
-          border: Border.all(color: active ? color : DawColors.border, width: 1.5),
-          borderRadius: BorderRadius.circular(3),
-        ),
-        child: Center(
-          child: Text(label, style: DawFonts.uiBold.copyWith(color: active ? Colors.black : DawColors.textMuted, fontSize: 10)),
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniFader extends StatelessWidget {
-  final double value;
-  final String label;
-  final Color color;
-  final ValueChanged<double> onChanged;
-
-  const _MiniFader({required this.value, required this.label, required this.color, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 40,
-      height: 80,
-      child: Column(
-        children: [
-          Expanded(
+    return Column(
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragUpdate: (d) {
+            final nextNorm = (norm - d.delta.dy / trackH).clamp(0.0, 1.0);
+            onChanged((min + nextNorm * (max - min)).roundToDouble());
+          },
+          onDoubleTap: () => onChanged(0.0),
+          child: SizedBox(
+            width: 34,
+            height: trackH,
             child: Stack(
               children: [
-                Center(child: Container(width: 4, color: DawColors.border)),
+                // Recessed fader slot
                 Center(
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: Container(width: 4, height: 56 * value, color: color),
+                  child: Container(
+                    width: 6,
+                    height: trackH,
+                    decoration: BoxDecoration(
+                      color: DawColors.lcdBg,
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(color: DawColors.borderDark),
+                    ),
+                  ),
+                ),
+                // Green/colored level fill
+                Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Container(
+                    width: 4,
+                    height: math.max(0, trackH * norm),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.7),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                // Metallic LMMS fader cap
+                Positioned(
+                  left: 3,
+                  right: 3,
+                  top: thumbTop,
+                  child: Container(
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: DawColors.surfaceHi,
+                      borderRadius: BorderRadius.circular(2),
+                      border: Border.all(color: DawColors.border),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x66000000),
+                          offset: Offset(0, 1),
+                          blurRadius: 2,
+                        ),
+                      ],
+                    ),
+                    child: Center(
+                      child: Container(
+                        width: 18,
+                        height: 2,
+                        color: color,
+                      ),
+                    ),
                   ),
                 ),
               ],
             ),
           ),
-          Text(label, style: DawFonts.mono10.copyWith(color: color)),
-        ],
-      ),
-    );
-  }
-}
-
-class _ProgramSelect extends StatelessWidget {
-  final int? program;
-  final int? bank;
-  final void Function(int?, int?) onChanged;
-
-  const _ProgramSelect({required this.program, required this.bank, required this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('B:', style: DawFonts.mono10.copyWith(color: DawColors.textMuted)),
-          _tinyField(bank?.toString() ?? '—', (v) => onChanged(program, int.tryParse(v))),
-          const SizedBox(width: 4),
-          Text('P:', style: DawFonts.mono10.copyWith(color: DawColors.textMuted)),
-          _tinyField(program?.toString() ?? '—', (v) => onChanged(int.tryParse(v), bank)),
-        ],
-      ),
-    );
-  }
-
-  Widget _tinyField(String text, ValueChanged<String> onSubmitted) {
-    return SizedBox(
-      width: 32,
-      height: 20,
-      child: TextField(
-        textAlign: TextAlign.center,
-        style: DawFonts.mono10,
-        decoration: InputDecoration(
-          isDense: true,
-          contentPadding: EdgeInsets.zero,
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(3), borderSide: BorderSide(color: DawColors.border)),
-          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(3), borderSide: BorderSide(color: DawColors.border)),
         ),
-        onSubmitted: onSubmitted,
-      ),
+        const SizedBox(height: 3),
+        Text(
+          '${value.round()}dB',
+          style: DawFonts.mono(size: 8, color: DawColors.textDim),
+        ),
+      ],
     );
   }
 }

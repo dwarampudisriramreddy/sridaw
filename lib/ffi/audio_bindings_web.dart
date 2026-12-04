@@ -34,4 +34,5 @@ class AudioEngineBridge {
   double getPlayheadTime() => 0.0;
   void allSoundsOff() {}
   void setPlayheadTime(double seconds) {}
+  bool renderWav(String path, double durationSeconds, int sampleRate) => false;
 }

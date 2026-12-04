@@ -152,66 +152,195 @@ void main() {
   });
 
   group('strum', () {
-    test('lays one bar per chord and repeats the pattern', () {
-      final chords = tc.parseProgression('i v iv',
-          keyRoot: 0, scaleName: 'Natural Minor');
+    test('spreads one pattern across each bar and sustains through rests', () {
+      final chords = tc.parseProgression(
+        'i v iv',
+        keyRoot: 0,
+        scaleName: 'Natural Minor',
+      );
       final out = tc.strumProgression(
         chords,
         startCol: 0,
         barLen: 16,
-        pattern: 'd-uu-u',
+        pattern: 'd-du-udu',
       );
       expect(out, isNotEmpty);
+      // 8 characters over 16 steps = one character every 2 steps.
+      const attacks = [0, 4, 6, 10, 12, 14];
       for (var bar = 0; bar < 3; bar++) {
         final base = bar * 16;
-        expect(out.where((n) => n.start == base), isNotEmpty,
-            reason: 'downstroke in bar $bar');
-        expect(out.where((n) => n.start == base + 1), isEmpty,
-            reason: 'rest in bar $bar');
-        expect(out.where((n) => n.start == base + 2), isNotEmpty,
-            reason: 'upstroke in bar $bar');
+        for (final at in attacks) {
+          expect(
+            out.where((n) => n.start == base + at),
+            isNotEmpty,
+            reason: 'attack at ${base + at}',
+          );
+        }
+        expect(
+          out.where((n) => n.start == base + 2),
+          isEmpty,
+          reason: 'rest slot in bar $bar',
+        );
+        expect(
+          out.where((n) => n.start == base + 8),
+          isEmpty,
+          reason: 'rest slot in bar $bar',
+        );
       }
-      // Upstrokes drop the lowest voice, so they stack fewer notes.
-      expect(
-        out.where((n) => n.start == 2).length,
-        lessThan(out.where((n) => n.start == 0).length),
-      );
+
+      // Each hit rings until the next attack.
+      final firstDown = out.firstWhere((n) => n.start == 0);
+      expect(firstDown.len, 4);
+      expect(firstDown.vel, 100);
+      expect(out.where((n) => n.start == 4).first.len, 2);
+
+      // Upstrokes use only the top two voices, at lower velocity.
+      final up = out.where((n) => n.start == 6);
+      expect(up, hasLength(2));
+      expect(up.every((n) => n.vel == 65), isTrue);
     });
 
-    test('a single hit with a bar-length step is a block chord', () {
-      final chords = tc.parseProgression('I',
-          keyRoot: 0, scaleName: 'Major');
+    test('a single hit fills the bar as a block chord', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
       final out = tc.strumProgression(
         chords,
         startCol: 0,
         barLen: 16,
         pattern: 'd',
-        stepLen: 16,
       );
       expect(out, hasLength(3));
       expect(out.every((n) => n.start == 0 && n.len == 16), isTrue);
     });
 
     test('muted hits are shorter and quieter', () {
-      final chords = tc.parseProgression('I',
-          keyRoot: 0, scaleName: 'Major');
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
       final out = tc.strumProgression(
         chords,
         startCol: 0,
         barLen: 16,
         pattern: 'x',
-        stepLen: 16,
       );
       expect(out.every((n) => n.len == 1), isTrue);
       expect(out.every((n) => n.vel < 100), isTrue);
     });
 
-    test('unknown strum characters throw', () {
-      final chords = tc.parseProgression('I',
-          keyRoot: 0, scaleName: 'Major');
+    test('d-d-d-d spans a full bar on every grid', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
+      List<int> starts(Object grid) => tc
+          .strumProgression(
+            chords,
+            startCol: 0,
+            barLen: 16,
+            pattern: 'd-d-d-d',
+            grid: grid,
+          )
+          .map((n) => n.start)
+          .toSet()
+          .toList()
+        ..sort();
+
+      expect(starts(4), [0, 4, 8, 12]);
+      expect(starts(8), [0, 4, 8, 12]);
+      expect(starts(16), [0, 4, 9, 13]);
+
+      for (final grid in [4, 8, 16]) {
+        final out = tc.strumProgression(
+          chords,
+          startCol: 0,
+          barLen: 16,
+          pattern: 'd-d-d-d',
+          grid: grid,
+        );
+        expect(out, hasLength(12), reason: 'grid $grid');
+        for (final start in starts(grid)) {
+          expect(out.where((n) => n.start == start), hasLength(3));
+        }
+      }
+    });
+
+    test('grid flags quantize normalized attack positions', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
+      Set<int> starts(Object grid) => tc
+          .strumProgression(
+            chords,
+            startCol: 0,
+            barLen: 16,
+            pattern: 'd-d',
+            grid: grid,
+          )
+          .map((n) => n.start)
+          .toSet();
+
+      expect(starts(4), {0, 8});
+      expect(starts(8), {0, 10});
+      expect(starts(16), {0, 10});
+      expect(starts('triplet'), {0, 11});
+    });
+
+    test('explicit subdivisions quantize normalized patterns', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
+      final sixteenth = tc.strumProgression(
+        chords,
+        startCol: 0,
+        barLen: 16,
+        pattern: 'dd--',
+        subdivision: 16,
+      );
       expect(
-        () => tc.strumProgression(chords,
-            startCol: 0, barLen: 16, pattern: 'd-z'),
+        sixteenth.map((n) => n.start).toSet().toList()..sort(),
+        [0, 4],
+      );
+
+      final triplets = tc.strumProgression(
+        chords,
+        startCol: 0,
+        barLen: 16,
+        pattern: 'dudududududu',
+        subdivision: 12,
+      );
+      expect(
+        triplets.map((n) => n.start).toSet().toList()..sort(),
+        [0, 1, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15],
+      );
+    });
+
+    test('upstroke voices, velocities, gate and mute are configurable', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
+      final out = tc.strumProgression(
+        chords,
+        startCol: 0,
+        barLen: 16,
+        pattern: 'd---u---x',
+        subdivision: 16,
+        upVoices: 3,
+        upVelocity: 70,
+        downVelocity: 110,
+        gate: 0.5,
+        mutedLength: 2,
+      );
+
+      final down = out.where((n) => n.start == 0);
+      expect(down, hasLength(3));
+      expect(down.every((n) => n.vel == 110 && n.len == 4), isTrue);
+
+      final up = out.where((n) => n.start == 7);
+      expect(up, hasLength(3));
+      expect(up.every((n) => n.vel == 70 && n.len == 4), isTrue);
+
+      final muted = out.where((n) => n.start == 14);
+      expect(muted, hasLength(3));
+      expect(muted.every((n) => n.vel == 60 && n.len == 2), isTrue);
+    });
+
+    test('unknown strum characters throw', () {
+      final chords = tc.parseProgression('I', keyRoot: 0, scaleName: 'Major');
+      expect(
+        () => tc.strumProgression(
+          chords,
+          startCol: 0,
+          barLen: 16,
+          pattern: 'd-z',
+        ),
         throwsA(isA<tc.TheoryError>()),
       );
     });

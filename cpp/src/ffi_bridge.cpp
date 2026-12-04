@@ -153,4 +153,11 @@ FFI_EXPORT bool loadTrackPlugin(int trackIndex, const char* pluginPath) {
     return false;
 }
 
+FFI_EXPORT bool renderWav(const char* outputPath, double durationSeconds, int sampleRate) {
+    if (gAudioEngine && outputPath) {
+        return gAudioEngine->renderWav(juce::String(outputPath), durationSeconds, sampleRate);
+    }
+    return false;
+}
+
 } // extern "C"

@@ -301,23 +301,40 @@ List<Note> progressionNotes(
 
 /// Strum a chord progression.
 ///
-/// [pattern] is a strum rhythm with one character per [stepLen] steps:
+/// Every pattern spans one complete bar: each character occupies
+/// `barLen / pattern.length` steps, and attack cells are then snapped to the
+/// selected [grid]. The grid controls quantization, not the pattern duration,
+/// so `d-d-d-d` spans the bar on quarter, eighth, and sixteenth grids.
 ///
-/// * `d` / `D` – downstroke (the full voicing)
-/// * `u` / `U` – upstroke (drops the lowest voice)
+/// * `d` / `D` – downstroke: the full voicing
+/// * `u` / `U` – upstroke: the top [upVoices] voices
 /// * `x` / `X` – muted hit (short and quiet)
-/// * `-`, `.`, `_` – rest
+/// * `-`, `.`, `_` – silent slot: no new attack; the previous hit rings
 ///
-/// Uppercase hits are accented. Each chord lasts [barLen] steps and the
-/// pattern repeats to fill the bar. Hits ring until the next attack.
+/// [grid] is 4, 8, 16, or `triplet` (also `t`). It selects quarter, eighth,
+/// sixteenth, or eighth-note-triplet quantization, scaled to the bar's beat
+/// count. Default is 8 (eighth notes). [subdivision] can be used to pass an
+/// explicit slot count directly. [stepsPerBeat] is the project's step
+/// resolution (16th notes = 4).
+///
+/// Each hit lasts until the next hit, or to the end of the bar for the last
+/// one. [gate] shortens that ring time (`1.0` = legato, `0.5` = staccato).
+/// Uppercase hits are accented. The pattern restarts at every chord/bar.
 List<Note> strumProgression(
   List<ChordSpec> chords, {
   required int startCol,
   required int barLen,
   String pattern = 'd',
-  int stepLen = 1,
   int centre = 60,
   int vel = 100,
+  int upVoices = 2,
+  int? upVelocity,
+  int? downVelocity,
+  int mutedLength = 1,
+  double gate = 1.0,
+  int stepsPerBeat = 4,
+  Object? grid,
+  double? subdivision,
 }) {
   if (chords.isEmpty) return const [];
   final p = pattern.replaceAll(RegExp(r'\s+'), '');
@@ -327,22 +344,31 @@ List<Note> strumProgression(
       throw TheoryError('bad strum character "$ch" (use d u x or -)');
     }
   }
-  final voicings = progressionVoicings(chords, centre: centre);
-  final step = math.max(1, stepLen);
   final bar = math.max(1, barLen);
+  final resolution = math.max(1, stepsPerBeat);
+  final beats = bar / resolution;
+  final slots = _strumSlots(grid, subdivision, beats);
+  if (slots <= 0) throw TheoryError('subdivision must be positive');
+  final step = bar / slots;
+  final voicings = progressionVoicings(chords, centre: centre);
+  final downVel = (downVelocity ?? vel).clamp(1, 127);
+  final upVel = (upVelocity ?? (vel * 0.65).round()).clamp(1, 127);
+  final gateAmount = gate.clamp(0.05, 1.0);
   final notes = <Note>[];
   for (var c = 0; c < voicings.length; c++) {
     final voicing = voicings[c];
     final barStart = startCol + c * bar;
     final barEnd = barStart + bar;
     final attacks = <({int col, String ch})>[];
-    var col = barStart;
-    var i = 0;
-    while (col < barEnd) {
-      final ch = p[i % p.length];
-      if (!'-._'.contains(ch)) attacks.add((col: col, ch: ch));
-      col += step;
-      i++;
+    for (var i = 0; i < p.length; i++) {
+      final ch = p[i];
+      if ('-._'.contains(ch)) continue;
+      final slot = (i * slots / p.length).floor();
+      final col = (barStart + slot * step).round().clamp(
+        barStart,
+        barEnd - 1,
+      );
+      attacks.add((col: col, ch: ch));
     }
     for (var a = 0; a < attacks.length; a++) {
       final at = attacks[a];
@@ -351,23 +377,58 @@ List<Note> strumProgression(
       final muted = lower == 'x';
       final up = lower == 'u';
       final accent = at.ch != lower;
-      final tones = up && voicing.length > 2 ? voicing.sublist(1) : voicing;
-      var len = math.max(1, next - at.col);
-      if (muted) len = 1;
+      final count = upVoices.clamp(1, voicing.length);
+      final tones = up ? voicing.sublist(voicing.length - count) : voicing;
+      final interval = math.max(1, next - at.col);
+      final len = muted
+          ? mutedLength.clamp(1, interval)
+          : math.max(1, (interval * gateAmount).round());
       final hitVel = muted
           ? (vel * 0.6).round()
-          : (up ? vel - 12 : vel) + (accent ? 10 : 0);
+          : (up ? upVel : downVel) + (accent ? 10 : 0);
       for (final pitch in tones) {
-        notes.add(Note(
-          pitch: pitch.clamp(0, 127),
-          start: at.col,
-          len: len,
-          vel: hitVel.clamp(1, 127),
-        ));
+        notes.add(
+          Note(
+            pitch: pitch.clamp(0, 127),
+            start: at.col,
+            len: len,
+            vel: hitVel.clamp(1, 127),
+          ),
+        );
       }
     }
   }
   return notes;
+}
+
+double _strumSlots(Object? grid, double? subdivision, double beats) {
+  if (grid == null) return subdivision ?? beats * 2;
+  if (grid is num) {
+    switch (grid.toInt()) {
+      case 4:
+        return beats;
+      case 8:
+        return beats * 2;
+      case 16:
+        return beats * 4;
+      case 12:
+        return beats * 3;
+    }
+  } else {
+    switch (grid.toString().toLowerCase()) {
+      case '4':
+        return beats;
+      case '8':
+        return beats * 2;
+      case '16':
+        return beats * 4;
+      case 't':
+      case 'triplet':
+      case '12':
+        return beats * 3;
+    }
+  }
+  throw TheoryError('grid needs 4, 8, 16 or triplet');
 }
 
 /// Either one root/fifth pair per bar (`simple`) or a four-beat walking line.

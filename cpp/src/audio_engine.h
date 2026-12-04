@@ -9,6 +9,7 @@
 #include <vector>
 
 class GMSynthProcessor; // Forward declaration
+class SampleSynthProcessor; // Forward declaration
 
 struct TrackData {
     float volume = 1.0f;
@@ -38,6 +39,8 @@ public:
     void setTrackSolo(int index, bool solo);
     void setTrackPan(int index, float pan);
     void setTrackInstrument(int index, int program);
+    bool loadTrackSample(int channel, const juce::String& filePath, int rootNote = 60);
+    void clearTrackSample(int channel);
     
     float getTrackPeakLevel(int index);
     
@@ -57,6 +60,7 @@ public:
     void addMidiNote(int noteNumber, double startSeconds, double durationSeconds, float velocity, int channel = 0);
     void playPreviewNote(int channel, int noteNumber, float velocity);
     void setLoopDuration(double loopSeconds);
+    bool renderWav(const juce::String& outputPath, double durationSeconds, int targetSampleRate = 44100);
 
     // AudioIODeviceCallback overrides
     void audioDeviceIOCallbackWithContext(const float* const* inputChannelData, int numInputChannels, float* const* outputChannelData, int numOutputChannels, int numSamples, const juce::AudioIODeviceCallbackContext& context) override;
@@ -70,8 +74,10 @@ private:
     juce::AudioProcessorGraph::Node::Ptr audioOutputNode;
     juce::AudioProcessorGraph::Node::Ptr midiInputNode;
     juce::AudioProcessorGraph::Node::Ptr gmSynthNode;
+    juce::AudioProcessorGraph::Node::Ptr sampleSynthNode;
     
     GMSynthProcessor* gmSynthProcessor = nullptr; // Unowned pointer to the inner processor
+    SampleSynthProcessor* sampleSynthProcessor = nullptr;
     
     float masterVolume = 1.0f;
     bool isPlaying = false;

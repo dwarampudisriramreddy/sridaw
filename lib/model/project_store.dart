@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -75,6 +76,34 @@ class ProjectStore {
     return p.join(directory.path, fileNameFor(name));
   }
 
+  Future<Directory> exportsDirectory() async {
+    final Directory directory;
+    if (_rootOverride != null) {
+      directory = Directory(p.join(_rootOverride.path, 'exports'));
+    } else {
+      final documents = await getApplicationDocumentsDirectory();
+      directory = Directory(p.join(documents.path, 'sridaw', 'exports'));
+    }
+    await directory.create(recursive: true);
+    return directory;
+  }
+
+  Future<String> exportPathFor(String name, String extension) async {
+    final directory = await exportsDirectory();
+    return p.join(directory.path, exportFileNameFor(name, extension));
+  }
+
+  Future<String> exportBytes(
+    String name,
+    String extension,
+    Uint8List bytes,
+  ) async {
+    final path = await exportPathFor(name, extension);
+    final file = File(path);
+    await file.writeAsBytes(bytes, flush: true);
+    return path;
+  }
+
   Future<String> save(Project project, {String? name}) async {
     final requested = name == null || name.trim().isEmpty ? project.name : name;
     final projectName = projectNameFor(requested);
@@ -118,4 +147,13 @@ class ProjectStore {
 
   static String fileNameFor(String raw) =>
       '${projectNameFor(raw)}.${ProjectIO.extension}';
+
+  static String exportFileNameFor(String raw, String extension) {
+    final ext = extension.replaceFirst(RegExp(r'^\.+'), '').toLowerCase();
+    var name = raw.trim();
+    if (name.toLowerCase().endsWith('.$ext')) {
+      name = name.substring(0, name.length - ext.length - 1);
+    }
+    return '${projectNameFor(name)}.$ext';
+  }
 }

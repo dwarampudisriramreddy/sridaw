@@ -14,6 +14,7 @@ class FocusManager {
 
   final Map<ViewMode, List<FocusNode>> _viewNodes = {
     ViewMode.roll: [],
+    ViewMode.beatBassline: [],
     ViewMode.arrangement: [],
     ViewMode.mixer: [],
     ViewMode.sample: [],

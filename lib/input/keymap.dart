@@ -11,6 +11,8 @@ enum DawAction {
   moveDown,
   moveBeatLeft,
   moveBeatRight,
+  moveBarLeft,
+  moveBarRight,
   moveOctaveUp,
   moveOctaveDown,
   nextNote,
@@ -55,6 +57,7 @@ enum DawAction {
   stop,
   record,
   viewRoll,
+  viewBeatBassline,
   viewArrangement,
   viewMixer,
   viewSample,
@@ -98,23 +101,7 @@ class Keymap {
     if (key == LogicalKeyboardKey.escape) return DawAction.cancel;
     if (key == LogicalKeyboardKey.f1) return DawAction.toggleHelp;
 
-    if (ctrl) {
-      return switch (key) {
-        LogicalKeyboardKey.space => DawAction.playPause,
-        LogicalKeyboardKey.keyA => DawAction.selectAll,
-        LogicalKeyboardKey.keyD => DawAction.deleteSelection,
-        LogicalKeyboardKey.keyR => DawAction.redo,
-        // `2` is free: drums are edited in the roll now.
-        LogicalKeyboardKey.digit1 => DawAction.viewRoll,
-        LogicalKeyboardKey.digit3 => DawAction.viewArrangement,
-        LogicalKeyboardKey.digit4 => DawAction.viewMixer,
-        LogicalKeyboardKey.digit5 => DawAction.viewSample,
-        LogicalKeyboardKey.digit6 => DawAction.viewAutomation,
-        LogicalKeyboardKey.digit7 => DawAction.viewHelp,
-        LogicalKeyboardKey.digit8 => DawAction.viewDebug,
-        _ => null,
-      };
-    }
+    if (ctrl) return resolveCtrl(key);
 
     // The command line owns printable keys while it is open.
     if (mode == InputMode.command) return null;
@@ -158,10 +145,16 @@ class Keymap {
       case LogicalKeyboardKey.keyJ:
       case LogicalKeyboardKey.arrowDown:
         return shifted ? DawAction.moveOctaveDown : DawAction.moveDown;
+      case LogicalKeyboardKey.keyV:
+        return shifted ? DawAction.pasteBefore : DawAction.moveBarLeft;
+      case LogicalKeyboardKey.keyB:
+        return shifted ? DawAction.prevNote : DawAction.moveOctaveDown;
+      case LogicalKeyboardKey.keyN:
+        return DawAction.moveOctaveUp;
+      case LogicalKeyboardKey.keyM:
+        return DawAction.moveBarRight;
       case LogicalKeyboardKey.keyW:
         return DawAction.nextNote;
-      case LogicalKeyboardKey.keyB:
-        return DawAction.prevNote;
       case LogicalKeyboardKey.home:
         return DawAction.barStart;
       case LogicalKeyboardKey.end:
@@ -178,14 +171,12 @@ class Keymap {
         return DawAction.cutSelection;
       case LogicalKeyboardKey.keyR:
         return DawAction.replacePitch;
-      case LogicalKeyboardKey.keyV:
-        return shift ? DawAction.pasteBefore : DawAction.pasteAfter;
+      case LogicalKeyboardKey.keyP:
+        return shift ? DawAction.pasteAfter : DawAction.openClip;
       case LogicalKeyboardKey.keyU:
         return DawAction.undo;
       case LogicalKeyboardKey.keyY:
         return DawAction.yankSelection;
-      case LogicalKeyboardKey.keyP:
-        return DawAction.openClip;
       case LogicalKeyboardKey.keyD:
         return DawAction.deleteSelection;
       case LogicalKeyboardKey.keyQ:
@@ -208,9 +199,77 @@ class Keymap {
   }
 
   /// Resolve a character delivered by an IME / soft keyboard into an action.
-  /// Exact case is tried first so `V` (line select) is not flattened to `v`.
+  /// Exact case is tried first so `V` (paste before) is not flattened to `v`.
   static DawAction? resolveChar(String ch) =>
       _normal[ch] ?? _normal[ch.toLowerCase()];
+
+  /// Space-modified keys (`Space + l` -> move left).
+  static DawAction? resolveSpace(LogicalKeyboardKey key, {bool shift = false}) =>
+      switch (key) {
+        LogicalKeyboardKey.keyL =>
+          shift ? DawAction.moveBeatLeft : DawAction.moveLeft,
+        _ => null,
+      };
+
+  static DawAction? resolveSpaceChar(String ch) => switch (ch) {
+    'l' => DawAction.moveLeft,
+    'L' => DawAction.moveBeatLeft,
+    _ => null,
+  };
+
+  /// CTRL-modified keys shared by hardware events and the on-screen CTRL
+  /// modifier. Keeping this in one place makes sticky CTRL behave exactly
+  /// like a held hardware CTRL.
+  static DawAction? resolveCtrl(LogicalKeyboardKey key) => switch (key) {
+    LogicalKeyboardKey.space => DawAction.playPause,
+    LogicalKeyboardKey.keyA => DawAction.selectAll,
+    LogicalKeyboardKey.keyD => DawAction.deleteSelection,
+    LogicalKeyboardKey.keyZ => DawAction.undo,
+    LogicalKeyboardKey.keyY => DawAction.redo,
+    LogicalKeyboardKey.keyR => DawAction.redo,
+    // `2` is free: drums are edited in the roll now.
+    LogicalKeyboardKey.digit1 => DawAction.viewRoll,
+    LogicalKeyboardKey.digit3 => DawAction.viewArrangement,
+    LogicalKeyboardKey.digit4 => DawAction.viewMixer,
+    LogicalKeyboardKey.digit5 => DawAction.viewSample,
+    LogicalKeyboardKey.digit6 => DawAction.viewAutomation,
+    LogicalKeyboardKey.digit7 => DawAction.viewHelp,
+    LogicalKeyboardKey.digit8 => DawAction.viewDebug,
+    LogicalKeyboardKey.digit9 => DawAction.viewBeatBassline,
+    _ => null,
+  };
+
+  static DawAction? resolveCtrlChar(String ch) {
+    switch (ch.toLowerCase()) {
+      case 'a':
+        return DawAction.selectAll;
+      case 'd':
+        return DawAction.deleteSelection;
+      case 'z':
+        return DawAction.undo;
+      case 'y':
+        return DawAction.redo;
+      case 'r':
+        return DawAction.redo;
+      case '1':
+        return DawAction.viewRoll;
+      case '3':
+        return DawAction.viewArrangement;
+      case '4':
+        return DawAction.viewMixer;
+      case '5':
+        return DawAction.viewSample;
+      case '6':
+        return DawAction.viewAutomation;
+      case '7':
+        return DawAction.viewHelp;
+      case '8':
+        return DawAction.viewDebug;
+      case '9':
+        return DawAction.viewBeatBassline;
+    }
+    return null;
+  }
 
   /// Chord-mode quality key → a `namedChordShapes` name. Used both by the
   /// logical-key path (hardware, Ctrl may be held) and the text path.
@@ -283,19 +342,22 @@ class Keymap {
     'k': DawAction.moveUp,
     'j': DawAction.moveDown,
     'w': DawAction.nextNote,
-    'b': DawAction.prevNote,
+    'B': DawAction.prevNote,
+    'v': DawAction.moveBarLeft,
+    'b': DawAction.moveOctaveDown,
+    'n': DawAction.moveOctaveUp,
+    'm': DawAction.moveBarRight,
     'G': DawAction.gotoLastLine,
     'gg': DawAction.lowestPitch,
     'i': DawAction.drawToggle,
     'x': DawAction.cutSelection,
     'X': DawAction.cutSelection,
-    'v': DawAction.pasteAfter,
+    'P': DawAction.pasteAfter,
     'V': DawAction.pasteBefore,
     'u': DawAction.undo,
     'd': DawAction.deleteSelection,
     'y': DawAction.yankSelection,
     'p': DawAction.openClip,
-    'P': DawAction.openClip,
     's': DawAction.strumPrefix,
     'c': DawAction.chordPrefix,
     ' ': DawAction.playPause,

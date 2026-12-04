@@ -18,14 +18,31 @@ import 'package:sridaw/render/automation_view.dart';
 import 'package:sridaw/render/browser_view.dart';
 import 'package:sridaw/render/piano_roll_view.dart';
 import 'package:sridaw/render/roll_layout.dart';
+import 'package:sridaw/render/track_rail.dart';
 import 'package:sridaw/ui/daw_theme.dart';
 
 class _MemoryProjectStore extends ProjectStore {
   final Map<String, Project> projects = {};
+  final Map<String, Uint8List> exports = {};
 
   @override
   Future<Directory> projectsDirectory() async =>
       Directory('/memory/sridaw/projects');
+
+  @override
+  Future<Directory> exportsDirectory() async =>
+      Directory('/memory/sridaw/exports');
+
+  @override
+  Future<String> exportBytes(
+    String name,
+    String extension,
+    Uint8List bytes,
+  ) async {
+    final fileName = ProjectStore.exportFileNameFor(name, extension);
+    exports[fileName] = bytes;
+    return '/memory/sridaw/exports/$fileName';
+  }
 
   @override
   Future<String> save(Project project, {String? name}) async {
@@ -106,6 +123,53 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
     await tester.pump();
     expect(painter().scene.showCmd, '8l');
+  });
+
+  testWidgets('track rail selects, adds, mutes, and solos tracks', (
+    tester,
+  ) async {
+    final project = Project.demo();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => TrackRail(
+              project: project,
+              activeTrack: project.activeTrack,
+              accent: DawTheme.accents.first.accent,
+              onTrackTap: (i) => setState(() => project.activeTrack = i),
+              onMuteTap: (i) =>
+                  setState(() => project.tracks[i].mute = !project.tracks[i].mute),
+              onSoloTap: (i) =>
+                  setState(() => project.tracks[i].solo = !project.tracks[i].solo),
+              onAddTrack: () => setState(() {
+                project.tracks.add(Track(name: 'Track ${project.tracks.length + 1}'));
+                project.activeTrack = project.tracks.length - 1;
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byKey(const Key('track-tile-0')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('add-track')));
+    await tester.pump();
+    expect(project.tracks, hasLength(2));
+    expect(project.activeTrack, 1);
+    expect(find.byKey(const Key('track-tile-1')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('track-tile-0')));
+    await tester.pump();
+    expect(project.activeTrack, 0);
+
+    await tester.tap(find.byKey(const Key('track-mute-0')));
+    await tester.pump();
+    expect(project.tracks[0].mute, isTrue);
+    await tester.tap(find.byKey(const Key('track-solo-0')));
+    await tester.pump();
+    expect(project.tracks[0].solo, isTrue);
   });
 
   testWidgets('draw seeds a note and h/j/k/l extends it', (tester) async {
@@ -267,7 +331,9 @@ void main() {
     'y': LogicalKeyboardKey.keyY,
     'z': LogicalKeyboardKey.keyZ,
     '-': LogicalKeyboardKey.minus,
+    ',': LogicalKeyboardKey.comma,
     '.': LogicalKeyboardKey.period,
+    '=': LogicalKeyboardKey.equal,
     '0': LogicalKeyboardKey.digit0,
     '1': LogicalKeyboardKey.digit1,
     '2': LogicalKeyboardKey.digit2,
@@ -536,7 +602,7 @@ void main() {
     await tester.pump();
     expect(painter().scene.mode.label, 'COMMAND');
 
-    for (final ch in 'i v iv d-uu-u'.split('')) {
+    for (final ch in 'i v iv d-du-udu'.split('')) {
       await tester.sendKeyDownEvent(
         ch == ' ' ? LogicalKeyboardKey.space : charKeys[ch]!,
         character: ch,
@@ -553,12 +619,12 @@ void main() {
         reason: 'downstroke in bar at $bar',
       );
       expect(
-        notes.where((n) => n.start == bar + 1),
+        notes.where((n) => n.start == bar + 2),
         isEmpty,
         reason: 'rest in bar at $bar',
       );
       expect(
-        notes.where((n) => n.start == bar + 2),
+        notes.where((n) => n.start == bar + 6),
         isNotEmpty,
         reason: 'upstroke in bar at $bar',
       );
@@ -588,11 +654,86 @@ void main() {
         reason: 'downstroke in bar at $bar',
       );
       expect(
-        notes.where((n) => n.start == bar + 1),
+        notes.where((n) => n.start == bar + 2),
         isEmpty,
         reason: 'rest in bar at $bar',
       );
     }
+  });
+
+  testWidgets('strum command flags configure the generated hits', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    await runCommand(
+      tester,
+      'strum i up=3 uvel=70 dvel=110 gate=.5 mute=2 grid=16 d---u---x',
+    );
+
+    final notes = painter().scene.project.track.notes;
+    final down = notes.where((n) => n.start == 0);
+    expect(down, hasLength(3));
+    expect(down.every((n) => n.vel == 110 && n.len == 4), isTrue);
+
+    final up = notes.where((n) => n.start == 7);
+    expect(up, hasLength(3));
+    expect(up.every((n) => n.vel == 70 && n.len == 4), isTrue);
+
+    final muted = notes.where((n) => n.start == 14);
+    expect(muted, hasLength(3));
+    expect(muted.every((n) => n.vel == 60 && n.len == 2), isTrue);
+  });
+
+  testWidgets('strum grid flag after the pattern applies to each bar', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    await runCommand(tester, 'strum i,v d-d-d-d grid=8');
+
+    final notes = painter().scene.project.track.notes;
+    for (final bar in [0, 16]) {
+      final starts =
+          notes
+              .where((n) => n.start >= bar && n.start < bar + 16)
+              .map((n) => n.start - bar)
+              .toSet()
+              .toList()
+            ..sort();
+      expect(starts, [0, 4, 8, 12], reason: 'bar at $bar');
+      for (final start in starts) {
+        expect(notes.where((n) => n.start == bar + start), hasLength(3));
+      }
+    }
+  });
+
+  testWidgets('strum triplet grid command uses triplet slots', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    await runCommand(tester, 'strum i d-d grid=triplet');
+
+    final notes = painter().scene.project.track.notes;
+    final starts = notes.map((n) => n.start).toSet().toList()..sort();
+    expect(starts, [0, 11]);
   });
 
   testWidgets('ctrl+a selects every note and x cuts them', (tester) async {
@@ -629,9 +770,170 @@ void main() {
     expect(project.selection, isEmpty);
 
     await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.pump();
     expect(project.noteAt(60, 1), isNotNull);
+  });
+
+  testWidgets('ctrl+a then d deletes the selection', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+    final project = painter().scene.project;
+
+    await runCommand(tester, 'chord major');
+    await tester.pump();
+    expect(project.track.notes, isNotEmpty);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyA);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(project.selection.length, project.track.notes.length);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.pump();
+    expect(project.track.notes, isEmpty);
+    expect(project.selection, isEmpty);
+  });
+
+  testWidgets('ctrl+z undoes and ctrl+y redoes', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+    final project = painter().scene.project;
+
+    await runCommand(tester, 'chord major');
+    await tester.pump();
+    final count = project.track.notes.length;
+    expect(count, greaterThan(0));
+
+    Future<void> ctrlKey(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      await tester.sendKeyDownEvent(key);
+      await tester.pump();
+      await tester.sendKeyUpEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    await ctrlKey(LogicalKeyboardKey.keyZ);
+    expect(project.track.notes.length, lessThan(count));
+
+    await ctrlKey(LogicalKeyboardKey.keyY);
+    expect(project.track.notes, hasLength(count));
+  });
+
+  testWidgets('CTRL tap then a selects all notes', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+    final project = painter().scene.project;
+
+    await runCommand(tester, 'chord major');
+    await tester.pump();
+    expect(project.track.notes, isNotEmpty);
+
+    // CTRL as a separate tap, then `a` as IME text (Gboard-style).
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    tester.testTextInput.enterText('a');
+    await tester.pump();
+
+    expect(project.selection.length, project.track.notes.length);
+
+    // A following Ctrl-tap + z still reaches undo.
+    final beforeUndo = project.track.notes.length;
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    tester.testTextInput.enterText('z');
+    await tester.pump();
+    expect(project.track.notes.length, lessThan(beforeUndo));
+  });
+
+  testWidgets('v b n m skip one bar / one octave', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    final bar = painter().scene.project.stepsPerBar;
+
+    // Start one bar in so the leftward motion has room.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await tester.pump();
+    final scene = painter().scene;
+    final startCol = scene.pointer.col;
+    final startPitch = scene.pointer.pitch;
+
+    // v b n m mirror h j k l: bar left, octave down, octave up, bar right.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+    await tester.pump();
+    expect(painter().scene.pointer.col, startCol - bar);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await tester.pump();
+    expect(painter().scene.pointer.col, startCol);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.pump();
+    expect(painter().scene.pointer.pitch, startPitch + 12);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyB);
+    await tester.pump();
+    expect(painter().scene.pointer.pitch, startPitch);
+  });
+
+  testWidgets('sticky CTRL + a selects all and + d deletes', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+    final project = painter().scene.project;
+
+    await runCommand(tester, 'chord major');
+    await tester.pump();
+
+    await tester.longPress(find.text('CTRL').last);
+    await tester.pump();
+    tester.testTextInput.enterText('a');
+    await tester.pump();
+    expect(project.selection.length, project.track.notes.length);
+
+    await tester.longPress(find.text('CTRL').last);
+    await tester.pump();
+    tester.testTextInput.enterText('d');
+    await tester.pump();
+    expect(project.track.notes, isEmpty);
+    expect(project.selection, isEmpty);
   });
 
   testWidgets('d on an empty cell toggles erase mode', (tester) async {
@@ -740,6 +1042,7 @@ void main() {
     await tester.pumpWidget(const VimDawApp());
     await tester.pump();
 
+    final rollRoot = find.byKey(const Key('piano-roll-root'));
     final rollFinder = find.byWidgetPredicate(
       (w) => w is CustomPaint && w.painter is PianoRollPainter,
     );
@@ -747,9 +1050,14 @@ void main() {
         (tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter)
             .scene;
 
-    // Full width; height is the window minus the fixed chrome bars.
-    expect(scene.layout.width, 400);
-    expect(scene.layout.height, 800 - DawLayout.chromeH.toInt());
+    // The roll workspace (canvas + sliders) fills the entire space between the chrome bars.
+    final rootSize = tester.getSize(rollRoot);
+    expect(rootSize.width, 400);
+    expect(rootSize.height, 800 - DawLayout.chromeH);
+    expect(find.byKey(const Key('roll-h-slider')), findsOneWidget);
+    expect(find.byKey(const Key('roll-v-slider')), findsOneWidget);
+    expect(scene.layout.width, 400 - 16);
+    expect(scene.layout.height, 800 - DawLayout.chromeH.toInt() - 16);
     expect(scene.layout.rows, greaterThan(0));
     expect(scene.layout.cols, greaterThan(0));
   });
@@ -931,6 +1239,37 @@ void main() {
       expect(painter().scene.playCol, 1);
     },
   );
+
+  testWidgets('Space + l moves left without toggling playback', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    // Move right twice with `l`.
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    expect(painter().scene.pointer.col, 2);
+
+    // Hold Space and press `l` -> moves left without starting playback.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+
+    expect(painter().scene.pointer.col, 1);
+    expect(painter().scene.isPlaying, false);
+  });
 
   testWidgets('colon enters the command line even without a character', (
     tester,
@@ -1301,6 +1640,112 @@ void main() {
     expect(scene.pointer.col, 0);
   });
 
+  testWidgets('arrange track 1 instrument selector sets instrument for the whole track', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    // Add notes across Track 1 before switching to Arrange.
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    final project =
+        (tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter)
+            .scene
+            .project;
+    project.tracks[0].notes.addAll([
+      Note(pitch: 60, start: 0, len: 4, vel: 100),
+      Note(pitch: 64, start: 16, len: 4, vel: 100),
+    ]);
+
+    await goToArrangement(tester);
+    expect(find.byType(ArrangementView), findsOneWidget);
+    ArrangementView arrange() =>
+        tester.widget<ArrangementView>(find.byType(ArrangementView));
+
+    // Track 1 header shows its instrument selector chip.
+    final track1Inst = find.byKey(const Key('arrange-track-inst-0'));
+    expect(track1Inst, findsOneWidget);
+    expect(
+      find.descendant(
+        of: track1Inst,
+        matching: find.text('Acoustic Grand Piano'),
+      ),
+      findsOneWidget,
+    );
+
+    // Tap Track 1's instrument selector and pick Lead 1 (square).
+    await tester.tap(track1Inst);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('INSTRUMENT'), findsOneWidget);
+
+    await tester.enterText(find.byType(TextField), 'square');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('inst-80')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(project.tracks[0].instrument, 80);
+    expect(project.tracks[0].type, TrackType.synth);
+    expect(project.tracks[0].channel, 0);
+    expect(arrange().tracks[0].instrument, 80);
+    expect(arrange().tracks[0].isDrum, isFalse);
+    expect(
+      find.descendant(
+        of: track1Inst,
+        matching: find.text('Lead 1 (square)'),
+      ),
+      findsOneWidget,
+    );
+
+    // Play schedules all notes on Track 1 with the chosen instrument.
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.text('PLAYING · 2 note(s)'), findsOneWidget);
+
+    // Switching Track 1 to a drum kit while playing updates Track 1 across the track.
+    await tester.tap(track1Inst);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.tap(find.byKey(const Key('inst-kit-25')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(project.tracks[0].type, TrackType.drum);
+    expect(project.tracks[0].channel, 9);
+    expect(project.tracks[0].instrument, 25);
+    expect(arrange().tracks[0].isDrum, isTrue);
+    expect(
+      find.descendant(
+        of: track1Inst,
+        matching: find.text('808 / 909 Kit'),
+      ),
+      findsOneWidget,
+    );
+
+    // Selecting an instrument on Track 2 creates and updates Track 2 independently.
+    final track2Inst = find.byKey(const Key('arrange-track-inst-1'));
+    await tester.tap(track2Inst);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.enterText(find.byType(TextField), 'Acoustic Bass');
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('inst-32')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(project.tracks.length, greaterThanOrEqualTo(2));
+    expect(project.tracks[1].instrument, 32);
+    expect(project.tracks[1].channel, 1);
+    expect(project.tracks[0].instrument, 25);
+
+    // Pause so no periodic timer is left pending.
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+  });
+
   testWidgets('drums are edited in the roll and have no separate tab', (
     tester,
   ) async {
@@ -1515,6 +1960,34 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.projects.keys, contains('second'));
     expect(painter().scene.project.name, 'second');
+
+    // Export MIDI and WAV from the ProjectPicker dialog.
+    await tester.tap(find.byKey(const Key('project-chip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('project-export-midi')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(store.exports.keys, contains('second.mid'));
+    expect(String.fromCharCodes(store.exports['second.mid']!.sublist(0, 4)), 'MThd');
+
+    await tester.tap(find.byKey(const Key('project-chip')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byKey(const Key('project-export-wav')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(store.exports.keys, contains('second.wav'));
+    expect(String.fromCharCodes(store.exports['second.wav']!.sublist(0, 4)), 'RIFF');
+
+    // Export via :export midi / :export wav commands.
+    await runCommand(tester, 'export midi cmd_song');
+    await tester.pump();
+    expect(store.exports.keys, contains('cmd_song.mid'));
+
+    await runCommand(tester, 'export wav cmd_song');
+    await tester.pump();
+    expect(store.exports.keys, contains('cmd_song.wav'));
   });
 
   testWidgets('debug tab shows logs and can clear them', (tester) async {
@@ -1558,5 +2031,88 @@ void main() {
     expect(find.text('TOUCH'), findsOneWidget);
     expect(find.textContaining('double-tap'), findsWidgets);
     expect(find.textContaining('long-press'), findsWidgets);
+  });
+
+  testWidgets('LMMS sidebar, Beat+Bassline, FX-Mixer and split workspace work', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    // Toggle LMMS left asset sidebar
+    await tester.tap(find.byKey(const Key('sidebar-toggle')));
+    await tester.pump();
+    expect(find.byKey(const Key('lmms-sidebar')), findsOneWidget);
+
+    // Open Beat+Bassline editor via B+B tab and toggle step 0 on Track 1
+    await tester.tap(find.text('B+B'));
+    await tester.pump();
+    expect(find.byKey(const Key('beat-bassline-root')), findsOneWidget);
+
+    // Open FX-Mixer via MIXER tab and verify FX CHAIN rack is visible at 800x600
+    await tester.tap(find.text('MIXER'));
+    await tester.pump();
+    expect(find.byKey(const Key('mixer-root')), findsOneWidget);
+    expect(find.text('FX CHAIN'), findsOneWidget);
+
+    // Toggle LMMS multi-window split mode (shows Song Editor, B+B, Piano Roll)
+    await tester.tap(find.byKey(const Key('split-toggle')));
+    await tester.pump();
+    expect(find.text('SONG-EDITOR'), findsOneWidget);
+    expect(find.text('BEAT+BASSLINE EDITOR'), findsOneWidget);
+  });
+
+  testWidgets('piano roll horizontal and vertical sliders scroll the view', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    final hSlider = find.byKey(const Key('roll-h-slider'));
+    final vSlider = find.byKey(const Key('roll-v-slider'));
+    expect(hSlider, findsOneWidget);
+    expect(vSlider, findsOneWidget);
+
+    final initialLow = painter().scene.layout.viewLowPitch;
+    final initialCol = painter().scene.layout.viewCol;
+    expect(initialCol, 0);
+
+    // Tap near the top of the vertical slider to scroll up to high pitches.
+    final vRect = tester.getRect(vSlider);
+    await tester.tapAt(Offset(vRect.center.dx, vRect.top + 8));
+    await tester.pump();
+    final highLow = painter().scene.layout.viewLowPitch;
+    expect(highLow, greaterThan(initialLow));
+
+    // Drag the vertical thumb downward to scroll back toward lower pitches.
+    final vDrag = await tester.startGesture(
+      Offset(vRect.center.dx, vRect.top + 8),
+    );
+    await vDrag.moveBy(Offset(0, vRect.height * 0.55));
+    await vDrag.up();
+    await tester.pump();
+    expect(painter().scene.layout.viewLowPitch, lessThan(highLow));
+
+    // Tap near the right end of the horizontal slider to scroll forward in time.
+    final hRect = tester.getRect(hSlider);
+    await tester.tapAt(Offset(hRect.right - 8, hRect.center.dy));
+    await tester.pump();
+    final farCol = painter().scene.layout.viewCol;
+    expect(farCol, greaterThan(initialCol));
+
+    // Drag the horizontal thumb left to scroll back toward bar 1.
+    final hDrag = await tester.startGesture(
+      Offset(hRect.right - 8, hRect.center.dy),
+    );
+    await hDrag.moveBy(Offset(-hRect.width * 0.6, 0));
+    await hDrag.up();
+    await tester.pump();
+    expect(painter().scene.layout.viewCol, lessThan(farCol));
   });
 }

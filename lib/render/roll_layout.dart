@@ -132,6 +132,21 @@ class RollLayout {
     return list[index];
   }
 
+  /// Total number of pitch rows in the current keyboard mode (128 chromatic
+  /// MIDI notes, or the scale-filtered row count).
+  int get totalRows => scalePitches?.length ?? 128;
+
+  /// Maximum [lowIndex] that keeps the top of the viewport within [totalRows].
+  int get maxLowIndex => math.max(0, totalRows - math.max(1, rows));
+
+  /// MIDI pitch corresponding to a row index in `0 .. totalRows - 1`.
+  int pitchAtRowIndex(int index) {
+    final list = scalePitches;
+    if (list == null) return index.clamp(0, 127);
+    if (list.isEmpty) return viewLowPitch;
+    return list[index.clamp(0, list.length - 1)];
+  }
+
   /// Smallest bottom pitch that keeps [targetPitch] on screen.
   int revealLowPitch(int lowPitch, int targetPitch) {
     final list = scalePitches;

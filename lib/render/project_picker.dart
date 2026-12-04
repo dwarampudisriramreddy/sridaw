@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../model/project_store.dart';
 import '../ui/daw_theme.dart';
 
-enum ProjectPickerAction { open, save }
+enum ProjectPickerAction { open, save, exportMidi, exportWav }
 
 class ProjectPickerResult {
   final ProjectPickerAction action;
@@ -50,6 +50,13 @@ class _ProjectPickerState extends State<ProjectPicker> {
     if (name.isEmpty) return;
     Navigator.of(context)
         .pop(ProjectPickerResult(ProjectPickerAction.save, name));
+  }
+
+  void _export(ProjectPickerAction action) {
+    final name = _name.text.trim().isEmpty
+        ? widget.currentName
+        : _name.text.trim();
+    Navigator.of(context).pop(ProjectPickerResult(action, name));
   }
 
   void _open(SavedProject project) {
@@ -173,7 +180,31 @@ class _ProjectPickerState extends State<ProjectPicker> {
                 ),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+            _sectionLabel('EXPORT SONG'),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: _exportButton(
+                    key: const Key('project-export-midi'),
+                    icon: Icons.piano,
+                    label: 'EXPORT MIDI (.mid)',
+                    onTap: () => _export(ProjectPickerAction.exportMidi),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _exportButton(
+                    key: const Key('project-export-wav'),
+                    icon: Icons.graphic_eq,
+                    label: 'EXPORT WAV (.wav)',
+                    onTap: () => _export(ProjectPickerAction.exportWav),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
             Row(
               children: [
                 Expanded(child: _sectionLabel('OPEN SAVED PROJECT')),
@@ -286,6 +317,40 @@ class _ProjectPickerState extends State<ProjectPicker> {
       ),
     );
   }
+
+  Widget _exportButton({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) => GestureDetector(
+    key: key,
+    behavior: HitTestBehavior.opaque,
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: DawColors.surfaceAlt,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: DawColors.border),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 13, color: widget.accent),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: DawFonts.mono(size: 9.5, color: DawColors.text),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget _sectionLabel(String label) => Text(
     label,

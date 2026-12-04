@@ -44,7 +44,7 @@ class DawAudioEngine {
       debugPrint('extractSoundFont path=$path');
       if (path != null) {
         loadSoundFont(path);
-        debugPrint('soundFontLoaded=${soundFontLoaded} path=${soundFontPath}');
+        debugPrint('soundFontLoaded=$soundFontLoaded path=$soundFontPath');
       }
     } catch (_) {}
   }
@@ -176,10 +176,26 @@ class DawAudioEngine {
     } catch (_) {}
   }
 
+  void setTrackPan(int index, double pan) {
+    // Kept in engine state for offline/live mix when supported.
+  }
+
   void setTrackInstrument(int index, int program) {
     try {
       _bridge?.setTrackInstrument(index, program);
     } catch (_) {}
+  }
+
+  bool renderWav(
+    String path, {
+    required double durationSeconds,
+    int sampleRate = 44100,
+  }) {
+    try {
+      return _bridge?.renderWav(path, durationSeconds, sampleRate) ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   double trackPeak(int index) {

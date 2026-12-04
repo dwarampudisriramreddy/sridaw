@@ -1,54 +1,64 @@
 import 'package:flutter/widgets.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Modern dark palette for the app chrome. The piano roll keeps its own
-/// hand-drawn look but pulls its accent colours from here so the whole app
-/// stays coherent when the user cycles themes.
+/// Classic LMMS dark slate & emerald green palette for the app chrome and
+/// editors. All views pull their surfaces, bevels and accents from here so the
+/// whole workspace stays coherent across themes.
 abstract final class DawColors {
-  static const Color bg = Color(0xFF0E0E10);
-  static const Color bgTop = Color(0xFF0E0E10);
-  static const Color surface = Color(0xFF141416);
-  static const Color surfaceAlt = Color(0xFF19191C);
-  static const Color surfaceHi = Color(0xFF212125);
-  static const Color border = Color(0xFF2A2A2E);
-  static const Color borderSoft = Color(0xFF1F1F22);
+  // Deep recessed LMMS workspace & window chrome
+  static const Color bg = Color(0xFF111417);
+  static const Color bgTop = Color(0xFF161A1E);
+  static const Color surface = Color(0xFF22272D);
+  static const Color surfaceAlt = Color(0xFF2A3038);
+  static const Color surfaceHi = Color(0xFF333B45);
+  static const Color border = Color(0xFF3D4652);
+  static const Color borderDark = Color(0xFF121519);
+  static const Color borderSoft = Color(0xFF2C333D);
 
-  static const Color text = Color(0xFFEDEDED);
-  static const Color textDim = Color(0xFF9A9AA0);
-  static const Color textFaint = Color(0xFF5C5C63);
+  static const Color text = Color(0xFFE8ECEF);
+  static const Color textDim = Color(0xFFA7B0BA);
+  static const Color textFaint = Color(0xFF6B7480);
 
-  static const Color playhead = Color(0xFFEDEDED);
-  static const Color record = Color(0xFFCF6679);
-  static const Color ok = Color(0xFF8FBF9F);
-  static const Color warn = Color(0xFFC9B074);
-  static const Color error = Color(0xFFCF6679);
+  // LMMS signature LEDs & indicators
+  static const Color lmmsGreen = Color(0xFF10D868);
+  static const Color lmmsGreenSoft = Color(0xFF0A8F44);
+  static const Color lmmsAmber = Color(0xFFE5A93B);
+  static const Color lmmsRed = Color(0xFFE05263);
+  static const Color lmmsCyan = Color(0xFF42C4E8);
 
-  // Piano roll surface.
-  static const Color rollBg = Color(0xFF0E0E10);
-  static const Color rollBgTop = Color(0xFF0E0E10);
-  static const Color rowWhite = Color(0xFF141417);
-  static const Color rowBlack = Color(0xFF101013);
-  static const Color rowScale = Color(0xFF1A1A1E);
-  static const Color barLine = Color(0xFF4A4A52);
-  static const Color beatLine = Color(0xFF303036);
-  static const Color stepLine = Color(0xFF202024);
-  static const Color rowLine = Color(0xFF202024);
-  static const Color octaveLine = Color(0xFF3A3A42);
-  static const Color keyShadow = Color(0x33000000);
+  static const Color playhead = Color(0xFF10D868);
+  static const Color record = Color(0xFFE05263);
+  static const Color ok = Color(0xFF10D868);
+  static const Color warn = Color(0xFFE5A93B);
+  static const Color error = Color(0xFFE05263);
 
-  // Piano keys.
-  static const Color keyWhite = Color(0xFFD6D6DA);
-  static const Color keyBlack = Color(0xFF1A1A1D);
-  static const Color keyWhiteEdge = Color(0xFF7A7A80);
-  static const Color keyLabel = Color(0xFF55555B);
+  // Piano roll surface (LMMS dark slate roll)
+  static const Color rollBg = Color(0xFF13171B);
+  static const Color rollBgTop = Color(0xFF161B20);
+  static const Color rowWhite = Color(0xFF1B2027);
+  static const Color rowBlack = Color(0xFF14181E);
+  static const Color rowScale = Color(0xFF1E2825);
+  static const Color barLine = Color(0xFF47525F);
+  static const Color beatLine = Color(0xFF2E3640);
+  static const Color stepLine = Color(0xFF20252C);
+  static const Color rowLine = Color(0xFF222830);
+  static const Color octaveLine = Color(0xFF3D4754);
+  static const Color keyShadow = Color(0x44000000);
 
-  // Notes.
-  static const Color noteBody = Color(0xFF6E6E78);
-  static const Color noteEdge = Color(0xFF45454C);
+  // Piano keys
+  static const Color keyWhite = Color(0xFFDDE2E7);
+  static const Color keyBlack = Color(0xFF1A1E24);
+  static const Color keyWhiteEdge = Color(0xFF7B8590);
+  static const Color keyLabel = Color(0xFF48515C);
+
+  // Notes (classic LMMS emerald green blocks)
+  static const Color noteBody = Color(0xFF10B95A);
+  static const Color noteEdge = Color(0xFF076B33);
 
   // Mixer / chrome
-  static const Color panelBg = Color(0xFF141416);
-  static const Color textMuted = Color(0xFF6C6C73);
+  static const Color panelBg = Color(0xFF22272D);
+  static const Color lcdBg = Color(0xFF0C0F12);
+  static const Color textMuted = Color(0xFF7D8794);
 }
 
 /// Gradients used across the chrome.
@@ -155,6 +165,7 @@ abstract final class DawLayout {
 
 abstract final class DawTheme {
   static const List<DawAccent> accents = [
+    DawAccent('lmms', Color(0xFF10D868), Color(0xFF42EB8C)),
     DawAccent('mono', Color(0xFFE8E8EC), Color(0xFFB0B0B6)),
     DawAccent('slate', Color(0xFFA9B4C0), Color(0xFF8A97A6)),
     DawAccent('sand', Color(0xFFC9BFA8), Color(0xFFA89C86)),

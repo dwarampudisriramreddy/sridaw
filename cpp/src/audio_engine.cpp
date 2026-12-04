@@ -342,6 +342,91 @@ void AudioEngine::setLoopDuration(double loopSeconds) {
     }
 }
 
+bool AudioEngine::renderWav(const juce::String& outputPath, double durationSeconds, int targetSampleRate) {
+    if (!isSoundFontLoaded() || durationSeconds <= 0.0) {
+        return false;
+    }
+
+    const int sr = juce::jmax(8000, targetSampleRate);
+    constexpr int blockSize = 512;
+
+    GMSynthProcessor offlineSynth;
+    offlineSynth.prepareToPlay(static_cast<double>(sr), blockSize);
+    if (!offlineSynth.loadSoundFont(getSoundFontPath())) {
+        return false;
+    }
+    offlineSynth.setMasterGain(masterVolume);
+
+    bool anySolo = false;
+    for (const auto& t : tracks) {
+        if (t.solo) {
+            anySolo = true;
+            break;
+        }
+    }
+    for (int ch = 0; ch < static_cast<int>(tracks.size()) && ch < 16; ++ch) {
+        if (gmSynthProcessor) {
+            offlineSynth.setChannelProgram(ch, gmSynthProcessor->getChannelProgram(ch));
+        }
+        offlineSynth.setChannelVolume(ch, tracks[ch].volume);
+        offlineSynth.setChannelPan(ch, tracks[ch].pan);
+        offlineSynth.setChannelMute(ch, tracks[ch].mute);
+        offlineSynth.setChannelSolo(ch, tracks[ch].solo, anySolo);
+    }
+
+    juce::File outFile(outputPath);
+    outFile.getParentDirectory().createDirectory();
+    outFile.deleteFile();
+    auto stream = outFile.createOutputStream();
+    if (!stream) {
+        return false;
+    }
+
+    juce::WavAudioFormat wavFormat;
+    std::unique_ptr<juce::AudioFormatWriter> writer(
+        wavFormat.createWriterFor(stream.get(), static_cast<double>(sr), 2, 16, {}, 0));
+    if (!writer) {
+        return false;
+    }
+    stream.release(); // writer now owns the stream
+
+    const double tailSeconds = 1.0;
+    const int totalSamples = static_cast<int>(std::ceil((durationSeconds + tailSeconds) * sr));
+    juce::AudioBuffer<float> buffer(2, blockSize);
+    juce::MidiBuffer midiBuffer;
+
+    int rendered = 0;
+    while (rendered < totalSamples) {
+        const int numSamples = juce::jmin(blockSize, totalSamples - rendered);
+        const double blockStart = static_cast<double>(rendered) / sr;
+        const double blockEnd = static_cast<double>(rendered + numSamples) / sr;
+
+        buffer.clear();
+        midiBuffer.clear();
+
+        if (currentMidiSequence) {
+            for (int i = 0; i < currentMidiSequence->getNumEvents(); ++i) {
+                auto* evt = currentMidiSequence->getEventPointer(i);
+                const double t = evt->message.getTimeStamp();
+                if (t >= blockStart && t < blockEnd && t < durationSeconds + 0.05) {
+                    const int samplePos = juce::jlimit(
+                        0, numSamples - 1, static_cast<int>((t - blockStart) * sr));
+                    midiBuffer.addEvent(evt->message, samplePos);
+                }
+            }
+        }
+
+        offlineSynth.processBlock(buffer, midiBuffer);
+        if (!writer->writeFromAudioSampleBuffer(buffer, 0, numSamples)) {
+            return false;
+        }
+        rendered += numSamples;
+    }
+
+    writer.reset();
+    return outFile.existsAsFile();
+}
+
 void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
     sampleRate = device->getCurrentSampleRate();
     mainGraph->setPlayConfigDetails(0, 2, sampleRate, device->getCurrentBufferSizeSamples());

@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart'
     show DragStartBehavior, PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
@@ -15,28 +17,35 @@ import '../input/keymap.dart';
 import '../input/keyboard_controller.dart';
 import '../model/gm_instruments.dart';
 import '../model/drum_map.dart';
+import '../model/midi_export.dart';
 import '../model/project.dart';
 import '../model/project_store.dart';
+import '../model/wav_export.dart';
 import '../music_theory.dart' as theory;
 import '../render/arrangement_view.dart';
 import '../render/automation_view.dart';
+import '../render/beat_bassline_view.dart';
 import '../render/browser_view.dart';
 import '../render/debug_view.dart';
 import '../render/instrument_picker.dart';
+import '../render/lmms_sidebar.dart';
+import '../render/lmms_widgets.dart';
 import '../render/mixer_view.dart';
 import '../render/piano_roll_view.dart';
 import '../render/project_picker.dart';
 import '../render/roll_layout.dart';
 import '../render/scale_picker.dart';
+import '../theory/pattern_library.dart';
 import '../theory/theory_commands.dart' as tc;
 import 'daw_theme.dart';
 import 'focus_manager.dart' as focus_mgr;
 
-/// Tabs the user can reach. Drums are edited in the roll, so the separate
-/// drum-machine tab is intentionally not listed here.
+/// Tabs the user can reach. Beat+Bassline is labeled 'B+B' (not 'DRUMS', since
+/// drum editing also lives directly inside the roll).
 const List<ViewMode> _navViews = [
   ViewMode.roll,
   ViewMode.arrangement,
+  ViewMode.beatBassline,
   ViewMode.mixer,
   ViewMode.sample,
   ViewMode.automation,
@@ -65,7 +74,17 @@ class _AppShellState extends State<AppShell> {
   ViewMode _view = ViewMode.roll;
   DawAccent _accent = DawTheme.accents.first;
 
-  // Patterns disabled
+  // LMMS workspace state: collapsible asset browser sidebar and optional
+  // multi-window docked layout on wide desktop screens.
+  bool _sidebarOpen = false;
+  bool _lmmsWorkspaceInitialized = false;
+  bool _multiWindow = false;
+  final Set<ViewMode> _dockedPanels = {
+    ViewMode.arrangement,
+    ViewMode.beatBassline,
+    ViewMode.roll,
+  };
+  double _masterVolume = 0.85;
 
   // Arrangement (timeline) state. Lives here so the central key handler can
   // edit clips the same way it edits notes in the piano roll.
@@ -111,47 +130,6 @@ class _AppShellState extends State<AppShell> {
       ArrangementTrack(name: 'Track 7', color: const Color(0xFFD35400)),
       ArrangementTrack(name: 'Track 8', color: const Color(0xFF2C3E50)),
     ];
-    tracks[0].clips.addAll([
-      ArrangementClip(
-        name: 'Drums A',
-        trackIndex: 0,
-        start: 0,
-        length: 16,
-        color: const Color(0xFF4A90D9),
-      ),
-      ArrangementClip(
-        name: 'Drums B',
-        trackIndex: 0,
-        start: 32,
-        length: 16,
-        color: const Color(0xFF4A90D9).withValues(alpha: 0.7),
-      ),
-      ArrangementClip(
-        name: 'Drums A',
-        trackIndex: 0,
-        start: 64,
-        length: 16,
-        color: const Color(0xFF4A90D9),
-      ),
-    ]);
-    tracks[1].clips.add(
-      ArrangementClip(
-        name: 'Bass',
-        trackIndex: 1,
-        start: 0,
-        length: 64,
-        color: const Color(0xFFE67E22),
-      ),
-    );
-    tracks[2].clips.add(
-      ArrangementClip(
-        name: 'Lead',
-        trackIndex: 2,
-        start: 32,
-        length: 32,
-        color: const Color(0xFF27AE60),
-      ),
-    );
     return tracks;
   }
 
@@ -172,6 +150,7 @@ class _AppShellState extends State<AppShell> {
   bool _stickyShift = false;
   bool _stickyCtrl = false;
   bool _stickyAlt = false;
+  bool _stickySpace = false;
 
   // Keyboard focus manager for vim-like navigation across all views.
   final focus_mgr.FocusManager _focusManager = focus_mgr.FocusManager();
@@ -181,6 +160,8 @@ class _AppShellState extends State<AppShell> {
   final List<Note> _grabNotes = [];
   bool _ctrlDown = false;
   bool _ctrlUsed = false;
+  bool _spaceDown = false;
+  bool _spaceUsed = false;
   bool _grabUndoPushed = false;
 
   bool get _grabActive => _grabNotes.isNotEmpty;
@@ -354,6 +335,13 @@ class _AppShellState extends State<AppShell> {
       RollLayout.rulerH + RollLayout.cellH * 4,
       availH.floor(),
     );
+    if (!_lmmsWorkspaceInitialized) {
+      _lmmsWorkspaceInitialized = true;
+      if (availW >= 1100) {
+        _sidebarOpen = true;
+        _multiWindow = true;
+      }
+    }
   }
 
   // --------------------------------------------------------------- input
@@ -371,6 +359,10 @@ class _AppShellState extends State<AppShell> {
       key == LogicalKeyboardKey.metaLeft ||
       key == LogicalKeyboardKey.metaRight ||
       key == LogicalKeyboardKey.capsLock;
+
+  /// True for a held hardware CTRL, or the sticky on-screen CTRL modifier.
+  bool get _ctrlActive =>
+      _ctrlDown || _stickyCtrl || HardwareKeyboard.instance.isControlPressed;
 
   bool _onKey(KeyEvent event) {
     final key = event.logicalKey;
@@ -398,8 +390,38 @@ class _AppShellState extends State<AppShell> {
     }
     if (_ctrlDown) _ctrlUsed = true;
 
+    if (key == LogicalKeyboardKey.space &&
+        _pointer.mode != InputMode.command &&
+        !_chordPending &&
+        !_ctrlActive) {
+      if (event is KeyDownEvent) {
+        _spaceDown = true;
+        _spaceUsed = false;
+      } else if (event is KeyUpEvent) {
+        if (_spaceDown && !_spaceUsed) {
+          _handleAction(DawAction.playPause);
+        }
+        _spaceDown = false;
+        _spaceUsed = false;
+      }
+      return true;
+    }
+
     if (event is KeyUpEvent) return true;
     if (event is! KeyDownEvent) return true;
+
+    if (_spaceDown && !_isModifierKey(key)) {
+      _spaceUsed = true;
+      final spaceAction = Keymap.resolveSpace(
+        key,
+        shift: HardwareKeyboard.instance.isShiftPressed,
+      );
+      if (spaceAction != null) {
+        _setShowCmd('SPC+${_keyLabel(event)}');
+        _handleAction(spaceAction);
+        return true;
+      }
+    }
 
     if (_chordPending) {
       if (key == LogicalKeyboardKey.escape) {
@@ -449,6 +471,31 @@ class _AppShellState extends State<AppShell> {
         }
       }
       return true;
+    }
+
+    // CTRL commands must work even when Android does not report the modifier
+    // through HardwareKeyboard (common with external/soft keyboards).
+    if (_ctrlActive) {
+      final ctrlAction = Keymap.resolveCtrl(key);
+      if (ctrlAction != null) {
+        _clearSticky();
+        _handleAction(ctrlAction);
+        return true;
+      }
+    }
+
+    // A CTRL tap grabs notes / starts a box. Treat a following `a` or `z` as
+    // the Ctrl modifier even when Android reports CTRL and the letter as
+    // separate taps instead of a chord (common with soft keyboards).
+    if (_grabActive || _boxSelecting) {
+      if (key == LogicalKeyboardKey.keyA) {
+        _handleAction(DawAction.selectAll);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.keyZ) {
+        _handleAction(DawAction.undo);
+        return true;
+      }
     }
 
     // Let OS shortcuts (alt+f4, ...) through.
@@ -510,6 +557,39 @@ class _AppShellState extends State<AppShell> {
         if (ch.isNotEmpty) _onText(ch);
       }
       return;
+    }
+    if (_ctrlActive) {
+      final ctrlAction = Keymap.resolveCtrlChar(text);
+      if (ctrlAction != null) {
+        _clearSticky();
+        _ctrlDown = false;
+        _ctrlUsed = true;
+        _handleAction(ctrlAction);
+        return;
+      }
+      if (_stickyCtrl) _clearSticky();
+    }
+    // CTRL tap → grab/box, then `a` / `z` from the soft keyboard means
+    // Ctrl+A / Ctrl+Z.
+    if (_grabActive || _boxSelecting) {
+      if (text == 'a' || text == 'A') {
+        _handleAction(DawAction.selectAll);
+        return;
+      }
+      if (text == 'z' || text == 'Z') {
+        _handleAction(DawAction.undo);
+        return;
+      }
+    }
+    if (_stickySpace || _spaceDown) {
+      _stickySpace = false;
+      _spaceUsed = true;
+      final spaceAction = Keymap.resolveSpaceChar(text);
+      if (spaceAction != null) {
+        _setShowCmd('SPC+$text');
+        _handleAction(spaceAction);
+        return;
+      }
     }
     if (text == ' ') {
       _handleAction(DawAction.playPause);
@@ -622,6 +702,10 @@ class _AppShellState extends State<AppShell> {
         _move(0, -_project.stepsPerBeat);
       case DawAction.moveBeatRight:
         _move(0, _project.stepsPerBeat);
+      case DawAction.moveBarLeft:
+        _move(0, -_project.stepsPerBar);
+      case DawAction.moveBarRight:
+        _move(0, _project.stepsPerBar);
       case DawAction.moveOctaveUp:
         _move(12, 0);
       case DawAction.moveOctaveDown:
@@ -799,6 +883,8 @@ class _AppShellState extends State<AppShell> {
         _touch();
       case DawAction.viewRoll:
         _setView(ViewMode.roll);
+      case DawAction.viewBeatBassline:
+        _setView(ViewMode.beatBassline);
       case DawAction.viewArrangement:
         _setView(ViewMode.arrangement);
       case DawAction.viewMixer:
@@ -918,6 +1004,9 @@ class _AppShellState extends State<AppShell> {
         0,
         _project.totalSteps - 1,
       );
+      if (_arrangeCursorTrack < _project.tracks.length) {
+        _project.activeTrack = _arrangeCursorTrack;
+      }
       if (_arrangeSelecting) _arrangeUpdateSelection();
       _status =
           'arrange · track ${_arrangeCursorTrack + 1} · '
@@ -985,20 +1074,26 @@ class _AppShellState extends State<AppShell> {
   /// Touch: tap a track header / empty timeline cell / clip to move the
   /// cursor there (a second tap on a header opens the track's roll).
   void _arrangeTapTrack(int trackIndex) {
+    final idx = trackIndex.clamp(0, _arrangeTracks.length - 1);
     setState(() {
-      _arrangeCursorTrack = trackIndex.clamp(0, _arrangeTracks.length - 1);
+      _arrangeCursorTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
       _arrangeSelecting = false;
       _arrangeAnchorTrack = null;
       _arrangeAnchorStep = null;
-      _status = 'track ${trackIndex + 1} · i insert · p open';
+      _status = 'track ${idx + 1} · i insert · p open';
       _statusError = false;
       _revision++;
     });
   }
 
   void _arrangeTapTimeline(int trackIndex, int step) {
+    final idx = trackIndex.clamp(0, _arrangeTracks.length - 1);
     setState(() {
-      _arrangeCursorTrack = trackIndex.clamp(0, _arrangeTracks.length - 1);
+      _arrangeCursorTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
       _arrangeCursorStep = step.clamp(0, _project.totalSteps - 1);
       _arrangeSelecting = false;
       _arrangeAnchorTrack = null;
@@ -1012,8 +1107,11 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _arrangeTapClip(int trackIndex, ArrangementClip clip) {
+    final idx = trackIndex.clamp(0, _arrangeTracks.length - 1);
     setState(() {
-      _arrangeCursorTrack = trackIndex.clamp(0, _arrangeTracks.length - 1);
+      _arrangeCursorTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
       _arrangeCursorStep = clip.start.clamp(0, _project.totalSteps - 1);
       _arrangeSelecting = false;
       _arrangeAnchorTrack = null;
@@ -1032,13 +1130,12 @@ class _AppShellState extends State<AppShell> {
 
   /// Double-tap on a header: edit that track straight in the roll.
   void _arrangeOpenTrack(int trackIndex) {
+    final idx = trackIndex.clamp(0, _arrangeTracks.length - 1);
     setState(() {
-      _arrangeCursorTrack = trackIndex.clamp(0, _arrangeTracks.length - 1);
-      _clipOpenTrack = _arrangeCursorTrack;
-      _project.activeTrack = _arrangeCursorTrack.clamp(
-        0,
-        _project.tracks.length - 1,
-      );
+      _arrangeCursorTrack = idx;
+      _clipOpenTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
       _pointer.col = 0;
       _pointer.pitch = 60;
       _pointer.mode = InputMode.normal;
@@ -1054,12 +1151,11 @@ class _AppShellState extends State<AppShell> {
 
   /// Open a clip's range in the piano roll; `p` there returns to arrange.
   void _openClipInRoll(ArrangementClip target) {
+    final idx = target.trackIndex.clamp(0, _arrangeTracks.length - 1);
     setState(() {
-      _clipOpenTrack = target.trackIndex;
-      _project.activeTrack = target.trackIndex.clamp(
-        0,
-        _project.tracks.length - 1,
-      );
+      _clipOpenTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
       _pointer.col = target.start;
       _pointer.pitch = 60;
       _pointer.mode = InputMode.normal;
@@ -1840,16 +1936,13 @@ class _AppShellState extends State<AppShell> {
   /// start it at the visual playhead. The transport used to move the playhead
   /// without ever scheduling a note, so playback (drums included) was silent.
   /// Returns how many notes were scheduled.
-  int _scheduleSequence() {
+  int _pushSequenceToEngine() {
     final step = _secPerStep;
     var scheduled = 0;
-    // Restarting while notes ring would leave them held forever: the old
-    // sequence (and its note-offs) is about to disappear.
-    _audio.allSoundsOff();
     _audio.clearMidiSequence();
+    final hasSolo = _project.tracks.any((t) => t.solo);
     for (final track in _project.tracks) {
-      // For channel 10 this selects the kit from bank 128; otherwise it is
-      // the track's melodic GM program.
+      if (track.mute || (hasSolo && !track.solo)) continue;
       _audio.setTrackInstrument(track.channel, track.instrument);
       for (final n in track.notes) {
         _audio.addMidiNote(
@@ -1863,7 +1956,15 @@ class _AppShellState extends State<AppShell> {
       }
     }
     _audio.setLoopDuration(_project.totalSteps * step);
-    _audio.setPlayheadTime(_playCol * step);
+    return scheduled;
+  }
+
+  int _scheduleSequence() {
+    // Restarting while notes ring would leave them held forever: the old
+    // sequence (and its note-offs) is about to disappear.
+    _audio.allSoundsOff();
+    final scheduled = _pushSequenceToEngine();
+    _audio.setPlayheadTime(_playCol * _secPerStep);
     _audio.playDemo(true);
     return scheduled;
   }
@@ -1905,11 +2006,149 @@ class _AppShellState extends State<AppShell> {
       ),
     );
     if (!mounted || result == null) return;
-    if (result.action == ProjectPickerAction.save) {
-      await _saveProject(result.name);
-    } else {
-      await _openProject(result.name);
+    switch (result.action) {
+      case ProjectPickerAction.save:
+        await _saveProject(result.name);
+      case ProjectPickerAction.open:
+        await _openProject(result.name);
+      case ProjectPickerAction.exportMidi:
+        await _exportMidi(name: result.name, promptSaveDialog: true);
+      case ProjectPickerAction.exportWav:
+        await _exportWav(name: result.name, promptSaveDialog: true);
     }
+  }
+
+  Future<void> _exportMidi({
+    String? name,
+    bool promptSaveDialog = false,
+  }) async {
+    final requested = name == null || name.trim().isEmpty
+        ? _project.name
+        : name.trim();
+    try {
+      final bytes = MidiExporter.encode(_project);
+      await _writeExportedBytes(
+        requested,
+        'mid',
+        'audio/midi',
+        'MIDI',
+        bytes,
+        promptSaveDialog: promptSaveDialog,
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _status = 'E: midi export failed: $error';
+        _statusError = true;
+        _revision++;
+      });
+    }
+  }
+
+  Future<void> _exportWav({
+    String? name,
+    bool promptSaveDialog = false,
+  }) async {
+    final requested = name == null || name.trim().isEmpty
+        ? _project.name
+        : name.trim();
+    try {
+      final bytes = await _renderWavBytes();
+      await _writeExportedBytes(
+        requested,
+        'wav',
+        'audio/wav',
+        'WAV',
+        bytes,
+        promptSaveDialog: promptSaveDialog,
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _status = 'E: wav export failed: $error';
+        _statusError = true;
+        _revision++;
+      });
+    }
+  }
+
+  Future<Uint8List> _renderWavBytes() async {
+    if (_audio.available && _audio.soundFontLoaded) {
+      if (!_playing) {
+        _pushSequenceToEngine();
+      }
+      final durationSeconds = math.max(0.1, _project.totalSteps * _secPerStep);
+      final dir = await _projectStore.exportsDirectory();
+      final tmpFile = File(
+        '${dir.path}/.render_tmp_${DateTime.now().microsecondsSinceEpoch}.wav',
+      );
+      final ok = _audio.renderWav(
+        tmpFile.path,
+        durationSeconds: durationSeconds,
+      );
+      if (ok && await tmpFile.exists()) {
+        try {
+          final bytes = await tmpFile.readAsBytes();
+          if (bytes.length > 44) return bytes;
+        } finally {
+          if (await tmpFile.exists()) await tmpFile.delete();
+        }
+      }
+    }
+    return WavExporter.encode(_project, masterVolume: _masterVolume);
+  }
+
+  Future<void> _writeExportedBytes(
+    String requestedName,
+    String extension,
+    String mimeType,
+    String label,
+    Uint8List bytes, {
+    required bool promptSaveDialog,
+  }) async {
+    if (promptSaveDialog) {
+      final fileName = ProjectStore.exportFileNameFor(requestedName, extension);
+      try {
+        final uri = await FilePicker.saveFile(
+          dialogTitle: 'Export $label',
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: mimeType,
+          type: FileType.custom,
+          allowedExtensions: [extension],
+        );
+        if (!mounted) return;
+        if (uri == null) {
+          setState(() {
+            _status = 'export cancelled';
+            _statusError = false;
+            _revision++;
+          });
+          return;
+        }
+        final target = uri.path.isNotEmpty ? uri.path : uri.toString();
+        setState(() {
+          _status = 'exported $label · $target';
+          _statusError = false;
+          _revision++;
+        });
+        return;
+      } on Object {
+        // Native save dialog unavailable (tests/headless); fall back to store.
+      }
+    }
+
+    final path = await _projectStore.exportBytes(
+      requestedName,
+      extension,
+      bytes,
+    );
+    if (!mounted) return;
+    setState(() {
+      _status = 'exported $label · $path';
+      _statusError = false;
+      _revision++;
+    });
   }
 
   Future<void> _saveProject(String? name) async {
@@ -1954,6 +2193,10 @@ class _AppShellState extends State<AppShell> {
         project.activeTrack >= project.tracks.length) {
       project.activeTrack = 0;
     }
+    for (var i = 0; i < project.tracks.length; i++) {
+      final track = project.tracks[i];
+      if (track.type != TrackType.drum) track.channel = _trackChannel(i);
+    }
 
     _playTimer?.cancel();
     _rollTapTimer?.cancel();
@@ -1967,6 +2210,9 @@ class _AppShellState extends State<AppShell> {
 
     setState(() {
       _project = project;
+      for (var i = 0; i < project.tracks.length; i++) {
+        _syncArrangeTrackFromProject(i);
+      }
       _playing = false;
       _playCol = 0;
       _pausedAt = null;
@@ -2098,6 +2344,25 @@ class _AppShellState extends State<AppShell> {
         unawaited(_listProjects());
       case 'storage':
         unawaited(_showStorage());
+      case 'export':
+        if (args.isEmpty) {
+          unawaited(_openProjectPicker());
+        } else {
+          final fmt = args.first.toLowerCase();
+          final exportName = args.skip(1).join(' ');
+          if (fmt == 'midi' || fmt == 'mid') {
+            unawaited(_exportMidi(name: exportName));
+          } else if (fmt == 'wav') {
+            unawaited(_exportWav(name: exportName));
+          } else {
+            _status = 'E: usage: :export midi|wav [name]';
+            _statusError = true;
+          }
+        }
+      case 'midi':
+        unawaited(_exportMidi(name: args.join(' ')));
+      case 'wav':
+        unawaited(_exportWav(name: args.join(' ')));
       case 'pal':
       case 'theme':
         final name = args.isEmpty ? '' : args.first;
@@ -2166,12 +2431,29 @@ class _AppShellState extends State<AppShell> {
             _setBarLength(v);
           }
         }
+      case 'bb':
+      case 'beatbassline':
+        _setView(ViewMode.beatBassline);
+      case 'sidebar':
+        setState(() {
+          _sidebarOpen = args.isEmpty ? !_sidebarOpen : args.first == 'on';
+          _status = 'sidebar ${_sidebarOpen ? 'on' : 'off'}';
+          _statusError = false;
+        });
+      case 'split':
+      case 'workspace':
+        setState(() {
+          _multiWindow = args.isEmpty ? !_multiWindow : args.first == 'on';
+          _status = 'lmms multi-window ${_multiWindow ? 'on' : 'off'}';
+          _statusError = false;
+        });
       case 'view':
         final name = args.isEmpty ? '' : args.first;
         final match = _navViews
             .where(
               (v) =>
-                  v.name == name || v.label.toLowerCase() == name.toLowerCase(),
+                  v.name.toLowerCase() == name.toLowerCase() ||
+                  v.label.toLowerCase() == name.toLowerCase(),
             )
             .toList();
         if (match.isEmpty) {
@@ -2547,10 +2829,89 @@ class _AppShellState extends State<AppShell> {
           .toList();
       final tail = parts.length > 1 ? parts[1].trim().replaceAll(' ', '') : '';
       if (tail.isNotEmpty) pattern = tail;
-    } else if (tokens.length > 1 && _isStrumPattern(tokens.last)) {
+    }
+
+    var upVoices = 2;
+    int? upVelocity;
+    int? downVelocity;
+    var mutedLength = 1;
+    var gate = 1.0;
+    double? subdivision;
+    final flags = <String>[];
+    for (final token in [...tokens]) {
+      final eq = token.indexOf('=');
+      if (eq <= 0) continue;
+      final key = token.substring(0, eq);
+      final value = token.substring(eq + 1);
+      String? error;
+      switch (key) {
+        case 'up':
+          final n = int.tryParse(value);
+          if (n == null || n < 1) {
+            error = 'up needs a positive voice count';
+          } else {
+            upVoices = n;
+          }
+        case 'uvel':
+          final n = int.tryParse(value);
+          if (n == null || n < 1 || n > 127) {
+            error = 'uvel needs 1..127';
+          } else {
+            upVelocity = n;
+          }
+        case 'dvel':
+          final n = int.tryParse(value);
+          if (n == null || n < 1 || n > 127) {
+            error = 'dvel needs 1..127';
+          } else {
+            downVelocity = n;
+          }
+        case 'mute':
+          final n = int.tryParse(value);
+          if (n == null || n < 1) {
+            error = 'mute needs a positive length';
+          } else {
+            mutedLength = n;
+          }
+        case 'gate':
+          final n = double.tryParse(value);
+          if (n == null || n <= 0) {
+            error = 'gate needs a positive number';
+          } else {
+            gate = n;
+          }
+        case 'grid':
+          final beats = _project.beatsPerBar;
+          switch (value) {
+            case '4':
+              subdivision = beats.toDouble();
+            case '8':
+              subdivision = (beats * 2).toDouble();
+            case '16':
+              subdivision = (beats * 4).toDouble();
+            case 't':
+            case 'triplet':
+              subdivision = (beats * 3).toDouble();
+            default:
+              error = 'grid needs 4, 8, 16 or triplet';
+          }
+        default:
+          continue;
+      }
+      tokens.remove(token);
+      if (error != null) {
+        _status = 'E: $error';
+        _statusError = true;
+        return;
+      }
+      flags.add(token);
+    }
+
+    if (pattern == null && tokens.length > 1 && _isStrumPattern(tokens.last)) {
       pattern = tokens.removeLast();
     }
     pattern ??= 'd';
+
     try {
       final chords = _parseChords(tokens.join(' '));
       _lastChords = chords;
@@ -2560,9 +2921,16 @@ class _AppShellState extends State<AppShell> {
           startCol: _pointer.col,
           barLen: _project.stepsPerBar,
           pattern: pattern,
-          stepLen: pattern.length == 1 ? _project.stepsPerBar : 1,
+          upVoices: upVoices,
+          upVelocity: upVelocity,
+          downVelocity: downVelocity,
+          mutedLength: mutedLength,
+          gate: gate,
+          stepsPerBeat: _project.stepsPerBeat,
+          subdivision: subdivision,
         ),
-        'strum ${tokens.join(' ')} | $pattern',
+        'strum ${tokens.join(' ')} | $pattern'
+        '${flags.isEmpty ? '' : ' · ${flags.join(' ')}'}',
       );
     } on tc.TheoryError catch (e) {
       _status = 'E: ${e.message}';
@@ -2639,6 +3007,8 @@ class _AppShellState extends State<AppShell> {
         _project.track.instrument,
       );
     }
+    _syncArrangeTrackFromProject(_project.activeTrack);
+    if (_playing) _scheduleSequence();
     _status = on
         ? 'drum track · the roll keys read KICK SNARE …'
         : 'melodic track · GM program names';
@@ -2690,50 +3060,73 @@ class _AppShellState extends State<AppShell> {
     _applyInstrument(hit);
   }
 
-  /// Load [hit] onto the active track: remember it, push the program to the
-  /// engine channel the track plays on, and let the user hear it immediately.
-  void _applyInstrument(GmInstrument hit) {
-    final wasDrum = isDrumTrack(_project.track);
+  /// Load [hit] onto [trackIndex] (or the active track): remember it, push the
+  /// program to the engine channel the track plays on, and let the user hear it.
+  void _applyInstrument(GmInstrument hit, {int? trackIndex}) {
+    final idx = (trackIndex ?? _project.activeTrack).clamp(
+      0,
+      math.max(_project.tracks.length, _arrangeTracks.length) - 1,
+    );
+    final target = _ensureProjectTrack(idx);
+    final wasDrum = isDrumTrack(target);
     setState(() {
       if (hit.drum) {
-        _project.track.type = TrackType.drum;
-        _project.track.channel = drumMidiChannel;
-        _project.track.instrument = hit.program;
+        target.type = TrackType.drum;
+        target.channel = drumMidiChannel;
+        target.instrument = hit.program;
         _audio.setTrackInstrument(drumMidiChannel, hit.program);
         _status = '${hit.name} · drum kit · roll names read horizontally';
       } else {
         if (wasDrum) {
-          _project.track.type = TrackType.synth;
-          _project.track.channel = _project.activeTrack;
+          target.type = TrackType.synth;
+          target.channel = _trackChannel(idx);
         }
-        _project.track.instrument = hit.program;
-        _audio.setTrackInstrument(_project.track.channel, hit.program);
+        target.instrument = hit.program;
+        _audio.setTrackInstrument(target.channel, hit.program);
         _status = 'inst ${hit.name} (program ${hit.program + 1})';
       }
+      _syncArrangeTrackFromProject(idx);
       _statusError = false;
       _revision++;
     });
     _audio.previewNote(
       _pointer.pitch,
       velocity: 100,
-      channel: hit.drum ? drumMidiChannel : _project.track.channel,
+      channel: hit.drum ? drumMidiChannel : target.channel,
     );
+    if (_playing) _scheduleSequence();
+  }
+
+  /// Open the instrument picker for a specific track in the arrangement view.
+  void _openTrackInstrumentPicker(int trackIndex) {
+    final idx = trackIndex.clamp(0, _arrangeTracks.length - 1);
+    setState(() {
+      _arrangeCursorTrack = idx;
+      _ensureProjectTrack(idx);
+      _project.activeTrack = idx;
+      _revision++;
+    });
+    _openInstrumentPickerForTrack(idx);
   }
 
   /// Toolbar chip -> tap-to-load General MIDI picker.
-  void _openInstrumentPicker() {
+  void _openInstrumentPicker() =>
+      _openInstrumentPickerForTrack(_project.activeTrack);
+
+  void _openInstrumentPickerForTrack(int trackIndex) {
+    final track = _ensureProjectTrack(trackIndex);
     showDialog<void>(
       context: context,
       builder: (ctx) => Dialog(
         backgroundColor: Colors.transparent,
         insetPadding: const EdgeInsets.all(18),
         child: InstrumentPicker(
-          activeProgram: _project.track.instrument,
-          activeDrum: isDrumTrack(_project.track),
+          activeProgram: track.instrument,
+          activeDrum: isDrumTrack(track),
           accent: _accent.accent,
           onSelected: (hit) {
             Navigator.of(ctx).pop();
-            _applyInstrument(hit);
+            _applyInstrument(hit, trackIndex: trackIndex);
           },
         ),
       ),
@@ -3078,16 +3471,20 @@ class _AppShellState extends State<AppShell> {
     bool shift = false,
     bool ctrl = false,
     bool alt = false,
+    bool space = false,
   }) {
     setState(() {
       if (shift) _stickyShift = !_stickyShift;
       if (ctrl) _stickyCtrl = !_stickyCtrl;
       if (alt) _stickyAlt = !_stickyAlt;
+      if (space) _stickySpace = !_stickySpace;
       _showCmd = shift
           ? (_stickyShift ? 'SHIFT' : '')
           : ctrl
           ? (_stickyCtrl ? 'CTRL' : '')
-          : (_stickyAlt ? 'ALT' : '');
+          : alt
+          ? (_stickyAlt ? 'ALT' : '')
+          : (_stickySpace ? 'SPACE' : '');
       _revision++;
     });
     _showCmdTimer?.cancel();
@@ -3101,11 +3498,12 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _clearSticky() {
-    if (!_stickyShift && !_stickyCtrl && !_stickyAlt) return;
+    if (!_stickyShift && !_stickyCtrl && !_stickyAlt && !_stickySpace) return;
     setState(() {
       _stickyShift = false;
       _stickyCtrl = false;
       _stickyAlt = false;
+      _stickySpace = false;
       _revision++;
     });
   }
@@ -3302,7 +3700,7 @@ class _AppShellState extends State<AppShell> {
                 children: [
                   _buildToolbar(),
                   _buildTabs(),
-                  Expanded(child: _buildRoll()),
+                  Expanded(child: _buildWorkspace()),
                   _buildStatusBar(),
                   _buildAccessory(),
                 ],
@@ -3314,86 +3712,384 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Widget _buildRoll() {
-    switch (_view) {
-      case ViewMode.roll:
-      case ViewMode.drumMachine:
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            _canvasW = constraints.maxWidth.floor();
-            _canvasH = constraints.maxHeight.floor();
-            final scene = RollScene(
-              project: _project,
-              pointer: _pointer,
-              layout: _layout,
-              view: _view,
-              mode: _pointer.mode,
-              blinkOn: _blinkOn,
-              playCol: _playCol,
-              isPlaying: _playing,
-              ghostOn: _ghostOn,
-              showScale: _showScale,
-              scaleName: _project.scaleName,
-              scaleRoot: _project.scaleRoot,
-              accent: _accent.accent,
-              accent2: _accent.accent2,
-              statusMessage: _status,
-              showCmd: _showCmd,
-              revision: _revision,
-              boxAnchor: _boxAnchor,
-            );
-            return Listener(
-              onPointerSignal: _onPointerSignal,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                dragStartBehavior: DragStartBehavior.down,
-                onTapUp: (d) => _onRollTapUp(d.localPosition),
-                onLongPressStart: (d) => _onLongPressAt(d.localPosition),
-                onPanStart: (d) => _onPanStartAt(d.localPosition),
-                onPanUpdate: (d) => _onPanAt(d.localPosition),
-                onPanEnd: (d) => _onPanEndAt(d.localPosition),
-                child: CustomPaint(
-                  size: Size(constraints.maxWidth, constraints.maxHeight),
-                  painter: PianoRollPainter(scene),
+  Widget _buildWorkspace() {
+    final mainView = _multiWindow && _isDockableView(_view) && _clipOpenTrack < 0
+        ? _buildMultiWindowWorkspace()
+        : _buildSingleView(_view);
+
+    if (!_sidebarOpen) return mainView;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LmmsSidebar(
+          projectStore: _projectStore,
+          accent: _accent.accent,
+          activeProgram: _project.track.instrument,
+          activeDrum: isDrumTrack(_project.track),
+          onLoadInstrument: _loadInstrumentFromSidebar,
+          onApplyPattern: _applySidebarPattern,
+          onOpenProject: (name) => unawaited(_openProject(name)),
+          onClose: () => setState(() => _sidebarOpen = false),
+        ),
+        Expanded(child: mainView),
+      ],
+    );
+  }
+
+  bool _isDockableView(ViewMode v) =>
+      v == ViewMode.roll ||
+      v == ViewMode.arrangement ||
+      v == ViewMode.beatBassline ||
+      v == ViewMode.mixer;
+
+  Widget _buildMultiWindowWorkspace() {
+    final panels = _dockedPanels.isEmpty ? {_view} : _dockedPanels;
+    final left = <Widget>[
+      if (panels.contains(ViewMode.arrangement))
+        Expanded(
+          child: _wrapLmmsWindow(
+            ViewMode.arrangement,
+            'SONG-EDITOR',
+            Icons.view_timeline_rounded,
+            _buildSingleView(ViewMode.arrangement),
+          ),
+        ),
+      if (panels.contains(ViewMode.beatBassline)) ...[
+        if (panels.contains(ViewMode.arrangement)) const SizedBox(height: 6),
+        Expanded(
+          child: _wrapLmmsWindow(
+            ViewMode.beatBassline,
+            'BEAT+BASSLINE EDITOR',
+            Icons.grid_on_rounded,
+            _buildSingleView(ViewMode.beatBassline),
+          ),
+        ),
+      ],
+    ];
+    final right = <Widget>[
+      if (panels.contains(ViewMode.roll))
+        Expanded(
+          flex: 3,
+          child: _wrapLmmsWindow(
+            ViewMode.roll,
+            'PIANO-ROLL · ${_project.track.name}',
+            Icons.piano_rounded,
+            _buildSingleView(ViewMode.roll),
+          ),
+        ),
+      if (panels.contains(ViewMode.mixer)) ...[
+        if (panels.contains(ViewMode.roll)) const SizedBox(height: 6),
+        Expanded(
+          flex: 2,
+          child: _wrapLmmsWindow(
+            ViewMode.mixer,
+            'FX-MIXER',
+            Icons.tune_rounded,
+            _buildSingleView(ViewMode.mixer),
+          ),
+        ),
+      ],
+    ];
+
+    if (left.isEmpty && right.isEmpty) {
+      return _buildSingleView(_view);
+    }
+    return Container(
+      color: DawColors.bg,
+      padding: const EdgeInsets.all(6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (left.isNotEmpty)
+            Expanded(
+              flex: right.isEmpty ? 1 : 5,
+              child: Column(children: left),
+            ),
+          if (left.isNotEmpty && right.isNotEmpty) const SizedBox(width: 6),
+          if (right.isNotEmpty)
+            Expanded(
+              flex: left.isEmpty ? 1 : 6,
+              child: Column(children: right),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _wrapLmmsWindow(
+    ViewMode mode,
+    String title,
+    IconData icon,
+    Widget child,
+  ) {
+    return LmmsWindowFrame(
+      title: title,
+      icon: icon,
+      active: _view == mode,
+      accent: _accent.accent,
+      onFocus: () {
+        if (_view != mode) _setView(mode);
+      },
+      onClose: _dockedPanels.length > 1
+          ? () => setState(() {
+              _dockedPanels.remove(mode);
+              if (_view == mode && _dockedPanels.isNotEmpty) {
+                _view = _dockedPanels.first;
+              }
+            })
+          : null,
+      child: child,
+    );
+  }
+
+  static const double _rollSliderThickness = 16.0;
+
+  Widget _buildPianoRollView(ViewMode view) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final sliderW = math.min(
+          _rollSliderThickness,
+          math.max(0.0, constraints.maxWidth - 1.0),
+        );
+        final sliderH = math.min(
+          _rollSliderThickness,
+          math.max(0.0, constraints.maxHeight - 1.0),
+        );
+        _canvasW = math.max(1, (constraints.maxWidth - sliderW).floor());
+        _canvasH = math.max(1, (constraints.maxHeight - sliderH).floor());
+        final layout = _layout;
+        final scene = RollScene(
+          project: _project,
+          pointer: _pointer,
+          layout: layout,
+          view: view,
+          mode: _pointer.mode,
+          blinkOn: _blinkOn,
+          playCol: _playCol,
+          isPlaying: _playing,
+          ghostOn: _ghostOn,
+          showScale: _showScale,
+          scaleName: _project.scaleName,
+          scaleRoot: _project.scaleRoot,
+          accent: _accent.accent,
+          accent2: _accent.accent2,
+          statusMessage: _status,
+          showCmd: _showCmd,
+          revision: _revision,
+          boxAnchor: _boxAnchor,
+        );
+
+        final totalCols = math.max(1, _project.totalSteps);
+        final visibleCols = math.max(1, layout.cols);
+        final maxCol = math.max(0, totalCols - visibleCols);
+
+        final totalRows = layout.totalRows;
+        final visibleRows = math.max(1, layout.rows);
+        final maxLowIndex = layout.maxLowIndex;
+        final currentLowIndex = layout.lowIndex.clamp(0, maxLowIndex);
+
+        final topCapH = math.min(
+          RollLayout.rulerH.toDouble(),
+          math.max(0.0, constraints.maxHeight - sliderH),
+        );
+        final leftCapW = math.min(
+          layout.gutterW.toDouble(),
+          math.max(0.0, constraints.maxWidth - sliderW),
+        );
+
+        return Listener(
+          key: const Key('piano-roll-root'),
+          onPointerSignal: _onPointerSignal,
+          child: Column(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        dragStartBehavior: DragStartBehavior.down,
+                        onTapUp: (d) => _onRollTapUp(d.localPosition),
+                        onLongPressStart: (d) => _onLongPressAt(d.localPosition),
+                        onPanStart: (d) => _onPanStartAt(d.localPosition),
+                        onPanUpdate: (d) => _onPanAt(d.localPosition),
+                        onPanEnd: (d) => _onPanEndAt(d.localPosition),
+                        child: SizedBox.expand(
+                          child: CustomPaint(painter: PianoRollPainter(scene)),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: sliderW,
+                      child: Column(
+                        children: [
+                          Container(
+                            height: topCapH,
+                            decoration: const BoxDecoration(
+                              color: DawColors.surfaceAlt,
+                              border: Border(
+                                left: BorderSide(color: DawColors.border),
+                                bottom: BorderSide(color: DawColors.border),
+                              ),
+                            ),
+                          ),
+                          Expanded(
+                            child: RollSlider(
+                              key: const Key('roll-v-slider'),
+                              axis: Axis.vertical,
+                              inverted: true,
+                              value: currentLowIndex,
+                              maxValue: maxLowIndex,
+                              visibleSpan: visibleRows,
+                              totalSpan: totalRows,
+                              accent: _accent.accent,
+                              onChanged: (nextIndex) {
+                                final nextPitch = layout.pitchAtRowIndex(
+                                  nextIndex,
+                                );
+                                if (nextPitch == _viewLowPitch) return;
+                                setState(() {
+                                  _viewLowPitch = nextPitch;
+                                  _revision++;
+                                });
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            );
+              SizedBox(
+                height: sliderH,
+                child: Row(
+                  children: [
+                    Container(
+                      width: leftCapW,
+                      decoration: const BoxDecoration(
+                        color: DawColors.surface,
+                        border: Border(
+                          top: BorderSide(color: DawColors.border),
+                          right: BorderSide(color: DawColors.border),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: RollSlider(
+                        key: const Key('roll-h-slider'),
+                        axis: Axis.horizontal,
+                        value: _viewCol.clamp(0, maxCol),
+                        maxValue: maxCol,
+                        visibleSpan: visibleCols,
+                        totalSpan: totalCols,
+                        accent: _accent.accent,
+                        onChanged: (nextCol) {
+                          final clamped = nextCol.clamp(0, maxCol);
+                          if (clamped == _viewCol) return;
+                          setState(() {
+                            _viewCol = clamped;
+                            _revision++;
+                          });
+                        },
+                      ),
+                    ),
+                    Container(
+                      width: sliderW,
+                      height: sliderH,
+                      decoration: const BoxDecoration(
+                        color: DawColors.surface,
+                        border: Border(
+                          top: BorderSide(color: DawColors.border),
+                          left: BorderSide(color: DawColors.border),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSingleView(ViewMode view) {
+    switch (view) {
+      case ViewMode.roll:
+      case ViewMode.drumMachine:
+        return _buildPianoRollView(view);
+      case ViewMode.beatBassline:
+        return BeatBasslineView(
+          project: _project,
+          layout: _layout,
+          view: view,
+          focusManager: _focusManager,
+          accent: _accent,
+          playCol: _playCol,
+          isPlaying: _playing,
+          onSelectTrack: _selectTrack,
+          onOpenTrackInRoll: (i) {
+            _selectTrack(i);
+            _setView(ViewMode.roll);
           },
+          onToggleMute: _toggleTrackMute,
+          onToggleSolo: _toggleTrackSolo,
+          onToggleStep: _toggleBeatBasslineStep,
+          onTrackMixChanged: _updateTrackMixInts,
+          onAddTrack: _addTrack,
+          onAddDrumTrack: _addDrumTrack,
         );
       case ViewMode.mixer:
         return MixerView(
           project: _project,
           layout: _layout,
-          view: _view,
+          view: view,
           focusManager: _focusManager,
           accent: _accent,
+          isPlaying: _playing,
+          playCol: _playCol,
           onChannelChanged: _onMixerChannelChanged,
+          onMasterVolumeChanged: _setMasterVolume,
+          onTrackSync: _syncTrackFromMixer,
         );
       case ViewMode.arrangement:
         return ArrangementView(
           project: _project,
           layout: _layout,
-          view: _view,
+          view: view,
           focusManager: _focusManager,
           accent: _accent,
           tracks: _arrangeTracks,
           cursorTrack: _arrangeCursorTrack,
           cursorStep: _arrangeCursorStep,
+          playCol: _playCol,
           selecting: _arrangeSelecting,
           anchorTrack: _arrangeAnchorTrack,
           anchorStep: _arrangeAnchorStep,
           revision: _revision,
+          onAddTrack: _addTrack,
           onTrackTap: _arrangeTapTrack,
           onTimelineTap: _arrangeTapTimeline,
           onClipTap: _arrangeTapClip,
           onClipOpen: (trackIndex, clip) => _openClipInRoll(clip),
           onTrackOpen: _arrangeOpenTrack,
+          onTrackMute: _toggleTrackMute,
+          onTrackSolo: _toggleTrackSolo,
+          onTrackMixChanged: (index, vol, pan) => _updateTrackMixInts(
+            index,
+            (vol * 127).round().clamp(0, 127),
+            (pan * 63).round().clamp(-64, 63),
+          ),
+          onTrackRename: _renameTrack,
+          onTrackInstrumentTap: _openTrackInstrumentPicker,
         );
       case ViewMode.sample:
         return BrowserView(
           project: _project,
           layout: _layout,
-          view: _view,
+          view: view,
           focusManager: _focusManager,
           accent: _accent,
           categories: _browserCategories,
@@ -3416,7 +4112,7 @@ class _AppShellState extends State<AppShell> {
         return AutomationView(
           project: _project,
           layout: _layout,
-          view: _view,
+          view: view,
           focusManager: _focusManager,
           accent: _accent,
           lanes: _autoLanes,
@@ -3435,8 +4131,240 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  void _onMixerChannelChanged(MixerChannel ch) {
-    // TODO: Wire to audio engine
+  void _onMixerChannelChanged(MixerChannel ch) {}
+
+  void _setMasterVolume(double value) {
+    final v = value.clamp(0.0, 1.0);
+    setState(() {
+      _masterVolume = v;
+      _revision++;
+    });
+    _audio.setVolume(v);
+  }
+
+  void _syncTrackFromMixer(
+    int index,
+    int volume,
+    int pan,
+    bool mute,
+    bool solo,
+  ) {
+    if (index < 0 || index >= _project.tracks.length) return;
+    setState(() {
+      final t = _project.tracks[index];
+      t.volume = volume;
+      t.pan = pan;
+      t.mute = mute;
+      t.solo = solo;
+      if (index < _arrangeTracks.length) {
+        _arrangeTracks[index]
+          ..mute = mute
+          ..solo = solo
+          ..volume = volume / 127.0
+          ..pan = pan / 64.0;
+      }
+      _revision++;
+    });
+  }
+
+  void _updateTrackMixInts(int index, int volume, int pan) {
+    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    setState(() {
+      final t = _ensureProjectTrack(index);
+      t.volume = volume.clamp(0, 127);
+      t.pan = pan.clamp(-64, 63);
+      _syncArrangeTrackFromProject(index);
+      _revision++;
+    });
+  }
+
+  void _renameTrack(int index, String name) {
+    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    setState(() {
+      _ensureProjectTrack(index).name = name;
+      _syncArrangeTrackFromProject(index);
+      _status = 'renamed track to $name';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  void _toggleBeatBasslineStep(int trackIndex, int pitch, int step) {
+    if (trackIndex < 0 || trackIndex >= _project.tracks.length) return;
+    final track = _project.tracks[trackIndex];
+    final drum = isDrumTrack(track);
+    final existing = track.notes
+        .where(
+          (n) => n.start <= step && n.end > step && (!drum || n.pitch == pitch),
+        )
+        .toList();
+    setState(() {
+      _project.activeTrack = trackIndex;
+      if (existing.isNotEmpty) {
+        for (final n in existing) {
+          track.notes.remove(n);
+        }
+        _status = '${track.name} · cleared step ${step + 1}';
+      } else {
+        track.notes.add(Note(pitch: pitch, start: step, len: 1, vel: 100));
+        _status = '${track.name} · added step ${step + 1}';
+      }
+      _statusError = false;
+      _revision++;
+    });
+    if (existing.isEmpty) {
+      _audio.previewNote(pitch, velocity: 100, channel: track.channel);
+    }
+    if (_playing) _scheduleSequence();
+  }
+
+  void _loadInstrumentFromSidebar(
+    GmInstrument inst, {
+    bool newTrack = false,
+  }) {
+    if (newTrack) {
+      _addTrack();
+    }
+    _applyInstrument(inst);
+  }
+
+  void _applySidebarPattern(LibPattern pattern) {
+    final notes = tc.patternNotes(
+      pattern,
+      startCol: _pointer.col,
+      keyRoot: _project.scaleRoot,
+    );
+    if (pattern.drums && !isDrumTrack(_project.track)) {
+      _cmdDrumTrack(['on']);
+    }
+    setState(() {
+      _addGenerated(notes, '${pattern.id} · ${pattern.title}');
+      _revision++;
+    });
+    if (_playing) _scheduleSequence();
+  }
+
+  int _trackChannel(int index) => index >= drumMidiChannel ? index + 1 : index;
+
+  Track _ensureProjectTrack(int index) {
+    while (_project.tracks.length <= index) {
+      final i = _project.tracks.length;
+      final arr = i < _arrangeTracks.length ? _arrangeTracks[i] : null;
+      final track = Track(
+        name: arr?.name ?? 'Track ${i + 1}',
+        type: (arr?.isDrum ?? false) ? TrackType.drum : TrackType.synth,
+        colorIndex: i % 8,
+        instrument: arr?.instrument ?? 0,
+        channel: (arr?.isDrum ?? false) ? drumMidiChannel : _trackChannel(i),
+        mute: arr?.mute ?? false,
+        solo: arr?.solo ?? false,
+        volume: arr != null ? (arr.volume * 127).round().clamp(0, 127) : 100,
+        pan: arr != null ? (arr.pan * 63).round().clamp(-64, 63) : 0,
+      );
+      _project.tracks.add(track);
+      _audio.setTrackInstrument(track.channel, track.instrument);
+    }
+    return _project.tracks[index];
+  }
+
+  void _syncArrangeTrackFromProject(int index) {
+    if (index < 0 || index >= _project.tracks.length) return;
+    final track = _project.tracks[index];
+    if (index >= _arrangeTracks.length) {
+      _arrangeTracks.add(
+        ArrangementTrack(
+          name: track.name,
+          color: isDrumTrack(track) ? DawColors.lmmsAmber : _accent.accent,
+          instrument: track.instrument,
+          isDrum: isDrumTrack(track),
+        ),
+      );
+    }
+    _arrangeTracks[index]
+      ..name = track.name
+      ..mute = track.mute
+      ..solo = track.solo
+      ..volume = track.volume / 127.0
+      ..pan = track.pan / 64.0
+      ..instrument = track.instrument
+      ..isDrum = isDrumTrack(track);
+  }
+
+  void _selectTrack(int index) {
+    if (index < 0 || index >= _project.tracks.length) return;
+    setState(() {
+      _project.activeTrack = index;
+      _pointer.mode = InputMode.normal;
+      _status =
+          '${_project.track.name} · ${_project.track.notes.length} note(s)';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  void _addTrack() {
+    final index = _project.tracks.length;
+    final track = Track(
+      name: 'Track ${index + 1}',
+      colorIndex: index % 8,
+      channel: _trackChannel(index),
+      instrument: 0,
+    );
+    setState(() {
+      _project.tracks.add(track);
+      _project.activeTrack = index;
+      _syncArrangeTrackFromProject(index);
+      _pointer.mode = InputMode.normal;
+      _status = 'added ${track.name}';
+      _statusError = false;
+      _revision++;
+    });
+    _audio.setTrackInstrument(track.channel, track.instrument);
+  }
+
+  void _addDrumTrack() {
+    final index = _project.tracks.length;
+    final track = Track(
+      name: 'Drums ${index + 1}',
+      type: TrackType.drum,
+      colorIndex: index % 8,
+      channel: drumMidiChannel,
+      instrument: 25,
+    );
+    setState(() {
+      _project.tracks.add(track);
+      _project.activeTrack = index;
+      _syncArrangeTrackFromProject(index);
+      _pointer.mode = InputMode.normal;
+      _status = 'added ${track.name} (808/909 Kit)';
+      _statusError = false;
+      _revision++;
+    });
+    _audio.setTrackInstrument(drumMidiChannel, 25);
+  }
+
+  void _toggleTrackMute(int index) {
+    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    setState(() {
+      final track = _ensureProjectTrack(index);
+      track.mute = !track.mute;
+      _syncArrangeTrackFromProject(index);
+      _status = '${track.name} ${track.mute ? 'muted' : 'unmuted'}';
+      _revision++;
+    });
+    if (_playing) _scheduleSequence();
+  }
+
+  void _toggleTrackSolo(int index) {
+    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    setState(() {
+      final track = _ensureProjectTrack(index);
+      track.solo = !track.solo;
+      _syncArrangeTrackFromProject(index);
+      _status = '${track.name} ${track.solo ? 'soloed' : 'unsoloed'}';
+      _revision++;
+    });
+    if (_playing) _scheduleSequence();
   }
 
   // ------------------------------------------------------------------ help
@@ -3452,6 +4380,8 @@ class _AppShellState extends State<AppShell> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _helpSection('TOUCH', [
+                ('track rail', 'tap a track to edit it · + TRACK adds a track'),
+                ('M / S on a track', 'mute or solo it during playback'),
                 ('tap', 'move the cursor'),
                 ('double-tap', 'empty cell adds a note · a note selects it'),
                 (
@@ -3487,24 +4417,27 @@ class _AppShellState extends State<AppShell> {
               ], keyW),
               _helpSection('POINTER', [
                 ('h j k l', 'step left / down / up / right'),
+                ('v b n m', 'bar left · oct down · oct up · bar right'),
                 ('H L J K', 'beat · octave steps'),
-                ('w / b', 'next / previous note'),
+                ('w / B', 'next / previous note'),
                 ('gg / G', 'lowest / highest note'),
                 ('8l etc.', 'a count repeats the motion'),
                 ('0 / :barstart', 'bar start'),
-                ('CTRL tap', 'grab notes · on empty space: box select'),
+                ('CTRL tap', 'grab/box · then a selects all'),
+                ('CTRL hold', 'sticky CTRL for a / d / z / r / y / 1–8'),
                 ('Esc', 'back to NORMAL, clears selection'),
               ], keyW),
               _helpSection('EDIT', [
                 ('i', 'DRAW / cycle note value on a selection'),
                 ('d', 'delete · on an empty cell: toggle ERASE'),
                 ('x / X', 'cut selection (or the note under the cursor)'),
-                ('y / v / V', 'yank · paste after · paste before'),
+                ('y / P / V', 'yank · paste after · paste before'),
                 ('p', 'open the clip in the roll / return to arrange'),
                 ('CTRL+a', 'select every note on the track'),
                 ('CTRL+d', 'delete the selected notes'),
                 ('Shift + 0–9', 'bar length · type 1.5, then Enter'),
-                ('u / CTRL+r', 'undo / redo'),
+                ('u / CTRL+z', 'undo'),
+                ('CTRL+r / CTRL+y', 'redo'),
                 ('[ / ]', 'shorten / lengthen note(s)'),
                 ('+ / -', 'transpose a semitone · CTRL versions: octave'),
                 ('r', 'REPLACE: drag the pitch up/down'),
@@ -3514,9 +4447,10 @@ class _AppShellState extends State<AppShell> {
                 ('triple-tap a note', 'the same chord mode, from touch'),
                 ('s', 'command line prefilled with ":strum "'),
                 ('d / D', 'downstroke — the full voicing (accent)'),
-                ('u / U', 'upstroke — drops the lowest voice'),
+                ('u / U', 'upstroke — top voices (2 default)'),
                 ('x / X', 'muted hit — short and quiet'),
-                ('- . _', 'rest · a single d = one block chord per bar'),
+                ('- . _', 'rest · pattern spans the whole bar'),
+                ('strum flags', 'up dvel uvel mute gate · grid 4/8/16/triplet'),
               ], keyW),
               _helpSection('VIEWS', [
                 ('CTRL+1', 'roll'),
@@ -3546,7 +4480,7 @@ class _AppShellState extends State<AppShell> {
                 ),
                 (':chord major', 'harmonise under the cursor'),
                 (':prog pop', 'one chord per bar'),
-                (':strum i v iv d-uu-u', 'strummed progression'),
+                (':strum i v d-u up=3', 'strummed progression · flags'),
                 (
                   ':bass / :bass I V | walk',
                   'bass line for the last progression',
@@ -3559,6 +4493,7 @@ class _AppShellState extends State<AppShell> {
                 ),
                 (':w [name]', 'save to app storage · tap the project name too'),
                 (':e [name]', 'open a saved project · no name: picker'),
+                (':export midi|wav [name]', 'export song as MIDI (.mid) or WAV (.wav)'),
                 (':ls', 'list saved projects'),
                 (':storage', 'show the projects folder'),
                 (':view roll / :help', 'switch view'),
@@ -3610,57 +4545,172 @@ class _AppShellState extends State<AppShell> {
 
   // --------------------------------------------------------------- toolbar
   Widget _buildToolbar() {
+    final playBar = _playCol ~/ _project.stepsPerBar + 1;
+    final playBeat =
+        (_playCol % _project.stepsPerBar) ~/ _project.stepsPerBeat + 1;
+
     return Container(
       height: DawLayout.toolbarH,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: DawColors.borderSoft)),
+        color: DawColors.surfaceAlt,
+        border: Border(bottom: BorderSide(color: DawColors.borderDark, width: 1.5)),
       ),
-      child: Row(
-        children: [
-          Text('VIMDAW', style: DawFonts.display(size: 13, spacing: 2.4)),
-          const SizedBox(width: 12),
-          Expanded(
-            flex: 3,
-            child: Row(
-              children: [
-                Flexible(
-                  child: GestureDetector(
-                    key: const Key('project-chip'),
-                    onTap: _openProjectPicker,
-                    child: Text(
-                      '${_project.name} · ${_project.track.name}',
-                      overflow: TextOverflow.ellipsis,
-                      style: DawFonts.body(
-                        size: 11,
-                        color: DawColors.textFaint,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final showLcd = w >= 520;
+          final showMasterKnob = w >= 660;
+          final showScope = w >= 820;
+
+          return Row(
+            children: [
+              // LMMS brand badge with active power LED
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: _accent.accent,
+                  boxShadow: [
+                    BoxShadow(
+                      color: _accent.accent.withValues(alpha: 0.6),
+                      blurRadius: 5,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                w < 460 ? 'LMMS' : 'LMMS·VIM',
+                style: DawFonts.display(size: 12, spacing: 1.8),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: GestureDetector(
+                        key: const Key('project-chip'),
+                        onTap: _openProjectPicker,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          decoration: lmmsBevelDecoration(
+                            color: DawColors.lcdBg,
+                            recessed: true,
+                            radius: 4,
+                          ),
+                          child: Text(
+                            '${_project.name} · ${_project.track.name}',
+                            overflow: TextOverflow.ellipsis,
+                            style: DawFonts.body(
+                              size: 10.5,
+                              color: DawColors.textDim,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                    const SizedBox(width: 6),
+                    Flexible(child: _instrumentChip()),
+                  ],
                 ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                flex: 2,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: _scaleChip(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (showLcd)
+                LmmsLcdDisplay(
+                  bpm: _project.bpm,
+                  bar: _playing ? playBar : (_pointer.col ~/ _project.stepsPerBar + 1),
+                  beat: _playing
+                      ? playBeat
+                      : ((_pointer.col % _project.stepsPerBar) ~/
+                              _project.stepsPerBeat +
+                          1),
+                  accent: _accent.accent,
+                  onBpmChanged: (next) {
+                    setState(() {
+                      _project.bpm = next;
+                      _status = 'bpm ${_project.bpm}';
+                      _statusError = false;
+                      _revision++;
+                    });
+                    if (_playing) _scheduleSequence();
+                  },
+                )
+              else
+                Text(
+                  '${_project.bpm} BPM',
+                  style: DawFonts.mono(size: 10.5, color: _accent.accent),
+                ),
+              if (showMasterKnob) ...[
                 const SizedBox(width: 8),
-                Flexible(child: _instrumentChip()),
+                LmmsKnob(
+                  value: _masterVolume,
+                  defaultValue: 0.85,
+                  size: 28,
+                  color: _accent.accent,
+                  label: 'VOL',
+                  onChanged: _setMasterVolume,
+                ),
               ],
-            ),
-          ),
-          Expanded(
-            flex: 2,
-            child: Align(alignment: Alignment.centerRight, child: _scaleChip()),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            '${_project.bpm} BPM',
-            style: DawFonts.mono(size: 11, color: DawColors.textDim),
-          ),
-          const SizedBox(width: 16),
-          _transportIcon(AppIcons.stop, _stop),
-          const SizedBox(width: 12),
-          _transportIcon(
-            _playing ? AppIcons.pause : AppIcons.play,
-            _togglePlay,
-            active: _playing,
-          ),
-        ],
+              if (showScope) ...[
+                const SizedBox(width: 8),
+                LmmsOscilloscope(
+                  isPlaying: _playing,
+                  phase: _playCol + _revision,
+                  accent: _accent.accent,
+                  activeNotes: _project.track.notes.length,
+                ),
+              ],
+              const SizedBox(width: 8),
+              _transportButton(AppIcons.stop, _stop),
+              const SizedBox(width: 4),
+              _transportButton(
+                _playing ? AppIcons.pause : AppIcons.play,
+                _togglePlay,
+                active: _playing,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _transportButton(
+    IconData icon,
+    VoidCallback onTap, {
+    bool active = false,
+  }) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: 28,
+        height: 28,
+        alignment: Alignment.center,
+        decoration: lmmsBevelDecoration(
+          color: active ? _accent.accent.withValues(alpha: 0.22) : DawColors.surface,
+          borderColor: active ? _accent.accent : DawColors.border,
+          radius: 4,
+        ),
+        child: Icon(
+          icon,
+          size: 18,
+          color: active ? _accent.accent : DawColors.textDim,
+        ),
       ),
     );
   }
@@ -3786,63 +4836,187 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Widget _transportIcon(
-    IconData icon,
-    VoidCallback onTap, {
-    bool active = false,
-  }) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Icon(
-        icon,
-        size: 20,
-        color: active ? _accent.accent : DawColors.textDim,
-      ),
-    );
-  }
-
   // -------------------------------------------------------------- tab bar
   Widget _buildTabs() {
-    return SizedBox(
+    return Container(
       height: DawLayout.tabsH,
-      child: Row(
-        children: [
-          Expanded(
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              children: [for (final v in _navViews) _viewTab(v)],
-            ),
-          ),
-          _iconToggle(
-            AppIcons.ghost,
-            _ghostOn,
-            () => _handleAction(DawAction.toggleGhost),
-          ),
-          const SizedBox(width: 14),
-          _iconToggle(AppIcons.palette, false, _cyclePalette),
-          const SizedBox(width: 16),
-        ],
+      decoration: const BoxDecoration(
+        color: DawColors.surface,
+        border: Border(bottom: BorderSide(color: DawColors.borderDark)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final canSplit = constraints.maxWidth >= 680;
+          return Row(
+            children: [
+              const SizedBox(width: 8),
+              _chromePillButton(
+                key: const Key('sidebar-toggle'),
+                icon: Icons.view_sidebar_rounded,
+                label: constraints.maxWidth >= 500 ? 'LIB' : null,
+                active: _sidebarOpen,
+                onTap: () => setState(() => _sidebarOpen = !_sidebarOpen),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  children: [
+                    for (final v in _navViews) _viewTab(v, canSplit: canSplit),
+                  ],
+                ),
+              ),
+              if (canSplit) ...[
+                _chromePillButton(
+                  key: const Key('split-toggle'),
+                  icon: Icons.dashboard_customize_rounded,
+                  label: 'SPLIT',
+                  active: _multiWindow,
+                  onTap: () => setState(() {
+                    _multiWindow = !_multiWindow;
+                    if (_multiWindow && _isDockableView(_view)) {
+                      _dockedPanels.add(_view);
+                    }
+                    _revision++;
+                  }),
+                ),
+                const SizedBox(width: 10),
+              ],
+              _iconToggle(
+                AppIcons.ghost,
+                _ghostOn,
+                () => _handleAction(DawAction.toggleGhost),
+              ),
+              const SizedBox(width: 12),
+              _iconToggle(AppIcons.palette, false, _cyclePalette),
+              const SizedBox(width: 12),
+            ],
+          );
+        },
       ),
     );
   }
 
-  Widget _viewTab(ViewMode v) {
-    final active = _view == v;
+  Widget _chromePillButton({
+    Key? key,
+    required IconData icon,
+    String? label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
     return GestureDetector(
-      onTap: () => _setView(v),
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: 28,
+        padding: EdgeInsets.symmetric(horizontal: label != null ? 8 : 6),
+        decoration: lmmsBevelDecoration(
+          color: active ? _accent.accent.withValues(alpha: 0.18) : DawColors.surfaceAlt,
+          borderColor: active ? _accent.accent : DawColors.border,
+          radius: 4,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: active ? _accent.accent : DawColors.textDim,
+            ),
+            if (label != null) ...[
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: DawFonts.mono(
+                  size: 9,
+                  weight: FontWeight.w700,
+                  color: active ? _accent.accent : DawColors.textDim,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _viewTab(ViewMode v, {bool canSplit = false}) {
+    final active = _view == v;
+    final docked = _multiWindow && _dockedPanels.contains(v);
+    final dockable = canSplit && _multiWindow && _isDockableView(v);
+    return GestureDetector(
+      onTap: () {
+        if (_multiWindow && _isDockableView(v)) {
+          setState(() {
+            _dockedPanels.add(v);
+            _view = v;
+            _focusManager.setActiveView(v);
+            _status = 'view: ${v.label}';
+            _statusError = false;
+            _revision++;
+          });
+        } else {
+          _setView(v);
+        }
+      },
       child: Container(
         alignment: Alignment.center,
         margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Text(
-          v.label,
-          style: DawFonts.body(
-            size: 11,
-            weight: active ? FontWeight.w700 : FontWeight.w500,
-            spacing: 0.6,
-            color: active ? DawColors.text : DawColors.textFaint,
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: lmmsBevelDecoration(
+          color: active
+              ? DawColors.lcdBg
+              : (docked ? DawColors.surfaceHi : DawColors.surfaceAlt),
+          recessed: active,
+          borderColor: active
+              ? _accent.accent
+              : (docked ? _accent.accent.withValues(alpha: 0.4) : DawColors.border),
+          radius: 4,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (active || docked) ...[
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: active ? _accent.accent : _accent.accent.withValues(alpha: 0.6),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Text(
+              v.label,
+              style: DawFonts.mono(
+                size: 10,
+                weight: active ? FontWeight.w700 : FontWeight.w600,
+                color: active ? _accent.accent : DawColors.textDim,
+              ),
+            ),
+            if (dockable) ...[
+              const SizedBox(width: 5),
+              GestureDetector(
+                onTap: () => setState(() {
+                  if (docked && _dockedPanels.length > 1) {
+                    _dockedPanels.remove(v);
+                    if (_view == v) _view = _dockedPanels.first;
+                  } else {
+                    _dockedPanels.add(v);
+                  }
+                  _revision++;
+                }),
+                child: Icon(
+                  docked ? Icons.push_pin : Icons.push_pin_outlined,
+                  size: 11,
+                  color: docked ? _accent.accent : DawColors.textFaint,
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -3868,7 +5042,8 @@ class _AppShellState extends State<AppShell> {
       height: DawLayout.statusH,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: DawColors.borderSoft)),
+        color: DawColors.surfaceAlt,
+        border: Border(top: BorderSide(color: DawColors.borderDark)),
       ),
       child: Row(
         children: [
@@ -3972,7 +5147,8 @@ class _AppShellState extends State<AppShell> {
     return Container(
       height: DawLayout.accessoryH,
       decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: DawColors.borderSoft)),
+        color: DawColors.surface,
+        border: Border(top: BorderSide(color: DawColors.borderDark)),
       ),
       child: ListView(
         scrollDirection: Axis.horizontal,
@@ -3980,10 +5156,20 @@ class _AppShellState extends State<AppShell> {
         children: [
           _key('ESC', 'esc'),
           _key('TAB', 'tab'),
-          _key('CTRL', 'ctrl', active: _grabActive),
+          _key(
+            'CTRL',
+            'ctrl',
+            active: _grabActive || _stickyCtrl,
+            onLongPress: () => _toggleSticky(ctrl: true),
+          ),
           _key('ALT', 'alt', active: _stickyAlt),
           _key('SHIFT', 'shift', active: _stickyShift),
-          _key('SPC', 'play'),
+          _key(
+            'SPC',
+            'play',
+            active: _stickySpace,
+            onLongPress: () => _toggleSticky(space: true),
+          ),
           _key('', 'left', icon: AppIcons.arrowLeft),
           _key('', 'up', icon: AppIcons.arrowUp),
           _key('', 'down', icon: AppIcons.arrowDown),
@@ -4002,23 +5188,23 @@ class _AppShellState extends State<AppShell> {
     String action, {
     bool active = false,
     IconData? icon,
+    VoidCallback? onLongPress,
   }) {
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: GestureDetector(
         onTap: () => _handleAccessory(action),
+        onLongPress: onLongPress,
         child: Container(
           alignment: Alignment.center,
           constraints: const BoxConstraints(minWidth: 40, minHeight: 28),
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
+          decoration: lmmsBevelDecoration(
             color: active
-                ? _accent.accent.withValues(alpha: 0.18)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
-              color: active ? _accent.accent : DawColors.border,
-            ),
+                ? _accent.accent.withValues(alpha: 0.2)
+                : DawColors.surfaceAlt,
+            borderColor: active ? _accent.accent : DawColors.border,
+            radius: 5,
           ),
           child: icon != null
               ? Icon(

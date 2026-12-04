@@ -4,6 +4,16 @@ vimdaw is a keyboard-first piano-roll DAW: the whole editor is driven with
 Vim-style commands. Everything below works with a hardware keyboard; the
 on-screen extra-keys row mirrors the same commands for touch devices.
 
+## Song view and tracks
+
+The main view is a traditional track-first editor: a **track rail** sits to the
+left of the piano roll. Each track tile shows its name, instrument, mute (`M`)
+and solo (`S`) state, plus a miniature roll of its notes. Tap a tile to make
+that track active and edit it in the large piano roll on the right. Tap
+**+ TRACK** to add a voice; each track gets its own MIDI channel and instrument
+so dense, polyphonic arrangements can play back together. Mute and solo affect
+playback immediately.
+
 ## Modes
 
 | Mode | Enter | Notes |
@@ -22,9 +32,11 @@ on-screen extra-keys row mirrors the same commands for touch devices.
 | --- | --- |
 | `h` / `l` | step left / right |
 | `j` / `k` | step down / up (a semitone, or one scale step in scale-keys mode) |
+| `v` / `m` | skip one bar left / right |
+| `b` / `n` | skip one octave down / up |
 | `Shift` + `h` / `l` | move by one beat |
 | `Shift` + `j` / `k` | move by one octave |
-| `w` / `b` | jump to next / previous note |
+| `w` / `B` | jump to next / previous note |
 | `0` / `$` | bar start / bar end |
 | `gg` / `G` | lowest / highest note |
 
@@ -57,6 +69,13 @@ semitone. `:scale on|off` controls the in-key row highlight instead.
 1. **On a note** (or with a selection active): tap `Ctrl` to grab it. Move with
    `h j k l` (`Shift` = beat / octave); the cursor rides along. Tap `Ctrl` again
    to release.
+
+Tap `Ctrl` then `a` to select every note. The tap also starts a grab (or a box
+on an empty cell), but `a` takes over and selects the whole track. Hold `Ctrl`
+on the extra-keys row to arm a sticky CTRL for the next soft-key character:
+`Ctrl` `a` selects every note, `Ctrl` `d` deletes the selection, `Ctrl` `z`
+undoes, `Ctrl` `r` or `Ctrl` `y` redoes, and `Ctrl` `1`–`8` switches views. On
+a hardware keyboard the regular `Ctrl` chord works directly.
 2. **On an empty cell**: tap `Ctrl` to start a rectangle **box select** anchored
    under the cursor — the status bar reads `box select`. Move with `h j k l` to
    grow the box; every note the box covers is highlighted live.
@@ -77,13 +96,13 @@ release the grab.
 | `i` | toggle Draw |
 | `x` | cut selection (or the note under the cursor) |
 | `r` | replace/drag pitch |
-| `v` / `V` | paste after / before |
+| `P` / `V` | paste after / before |
 | `Ctrl+a` | select all notes on the active track |
 | `Ctrl+d` | delete the selected notes |
 | `Shift` + `0`…`9` | start a bar-length entry (e.g. `Shift+1`, `.5`, `Enter` = 1.5 bars) |
 | `d` | delete selection/note · on an empty cell: toggle Erase |
 | `y` | yank selection (or the note under the cursor) |
-| `u` / `Ctrl+r` | undo / redo |
+| `u` / `Ctrl+z` / `Ctrl+r` / `Ctrl+y` | undo / redo |
 | `.` | repeat the last change |
 | `q` | quantise to the beat |
 | `+` / `-` | transpose selection up / down a semitone |
@@ -125,18 +144,49 @@ project key set with `:scale`, lead-sheet chords (`Am7`, `F#dim`), named
 progressions (`pop`, `canon`, `blues`, …), and `,` or `|` separators.
 Lower-case numerals are minor, upper-case are major. Each chord lasts one bar.
 
-The strum pattern has one character per 16th note:
+Every pattern spans one full bar. Its characters are normalized across the
+bar first (`barLen / pattern.length` per character), then attack positions are
+snapped to the selected `grid`. The grid sets quantization only; it does not
+change the pattern's duration or the number of attacks. Hyphens are silent
+slices, so they do not create hits, but they still occupy part of the pattern.
+For example, `d-d-d-d` attacks across the whole bar on `grid=4`, `8`, or `16`
+(on a 16-step bar: `0, 4, 8, 12` for grid 4/8; grid 16 gives `0, 4, 9, 13`).
 
 | Char | Hit |
 | --- | --- |
 | `d` / `D` | downstroke — full chord (uppercase = accent) |
-| `u` / `U` | upstroke — drops the lowest voice |
+| `u` / `U` | upstroke — top voices (2 by default) |
 | `x` / `X` | muted hit — short and quiet |
-| `-` `.` `_` | rest |
+| `-` `.` `_` | silent slot — no attack |
 
-The pattern repeats to fill each bar and hits ring until the next attack. A
-single `d` produces one block chord per bar. Use `|` before a spaced pattern:
-`:strum i v iv | d - u u - u`.
+Hits are attacks, not fixed-length notes: each hit rings until the next hit, or
+to the end of the bar for the last one, so `-` sustains the previous stroke. A
+single `d` fills the bar as one block chord. `d-duu` is a five-character
+pattern: down, silent slice, down, up, up; the final upstroke rings to the bar
+end. Use `|` before a spaced pattern: `:strum i v iv | d - u u - u`. Patterns
+are scaled to the bar, so a pattern can be longer than the grid's slot count.
+
+Add flags anywhere in the command to tune the generated performance (put them
+before `|` when the pattern itself is spaced):
+
+| Flag | Meaning |
+| --- | --- |
+| `up=N` | number of top chord voices on an upstroke (default `2`) |
+| `dvel=N` | downstroke velocity, `1`–`127` (default `100`) |
+| `uvel=N` | upstroke velocity, `1`–`127` (default 65% of downstroke) |
+| `mute=N` | muted-hit length in steps (default `1`) |
+| `gate=X` | note-off factor; `1.0` rings to the next hit, lower is staccato |
+| `grid=N` | quantization grid: `4` quarter, `8` eighth (default), `16` sixteenth, `triplet` eighth-note triplets; positions still span the whole bar |
+
+For example:
+
+```
+:strum i v vi up=3 uvel=60 dvel=100 gate=.8 grid=8 | d - u - u d u
+:strum i,v d-d-d-d grid=8
+```
+
+Positions are still stored on the project's step grid, so triplet patterns are
+approximated to the nearest step.
 
 ## Transport
 
@@ -232,7 +282,7 @@ Press `:` and type a command, then `Enter`:
 | `:scale keys on\|off` | show only scale rows (degrees) instead of the chromatic keyboard |
 | `:scale on\|off` | show/hide the in-key row highlight |
 | `:chord <type>` | harmonise the selection / cursor note |
-| `:strum <progression> <pattern>` | create strummed chords, e.g. `:strum i v iv d-uu-u` |
+| `:strum <progression> [flags] <pattern>` | create strummed chords, e.g. `:strum i v iv up=3 grid=8 d-uu-u` |
 | `:view <name>` | switch view (`roll`, `arrangement`, `mixer`, `sample`, `automation`, `help`, `debug`) |
 | `:help` | show this reference in-app |
 | `:ctrl+1.1-E4,1.2-C4` | select the rectangle between two `bar.beat-note` corners and grab it (no spaces, comma between corners) |

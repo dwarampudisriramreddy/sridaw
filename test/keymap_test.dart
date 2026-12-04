@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:sridaw/input/daw_input.dart';
@@ -11,13 +12,29 @@ void main() {
       expect(Keymap.resolveChar('k'), DawAction.moveUp);
       expect(Keymap.resolveChar('l'), DawAction.moveRight);
       expect(Keymap.resolveChar('w'), DawAction.nextNote);
-      expect(Keymap.resolveChar('b'), DawAction.prevNote);
+      expect(Keymap.resolveChar('B'), DawAction.prevNote);
     });
 
-    test('case is preserved so V pastes before and v pastes after', () {
-      expect(Keymap.resolveChar('v'), DawAction.pasteAfter);
+    test('v b n m mirror h j k l as bar/octave skips', () {
+      expect(Keymap.resolveChar('v'), DawAction.moveBarLeft);
+      expect(Keymap.resolveChar('b'), DawAction.moveOctaveDown);
+      expect(Keymap.resolveChar('n'), DawAction.moveOctaveUp);
+      expect(Keymap.resolveChar('m'), DawAction.moveBarRight);
+    });
+
+    test('case is preserved so V pastes before and P pastes after', () {
+      expect(Keymap.resolveChar('P'), DawAction.pasteAfter);
       expect(Keymap.resolveChar('V'), DawAction.pasteBefore);
       expect(Keymap.resolveChar('G'), DawAction.gotoLastLine);
+    });
+
+    test('CTRL characters resolve to the same actions as hardware CTRL', () {
+      expect(Keymap.resolveCtrlChar('a'), DawAction.selectAll);
+      expect(Keymap.resolveCtrlChar('d'), DawAction.deleteSelection);
+      expect(Keymap.resolveCtrlChar('z'), DawAction.undo);
+      expect(Keymap.resolveCtrlChar('y'), DawAction.redo);
+      expect(Keymap.resolveCtrlChar('r'), DawAction.redo);
+      expect(Keymap.resolveCtrlChar('4'), DawAction.viewMixer);
     });
 
     test('mode keys and command key resolve', () {
@@ -31,6 +48,17 @@ void main() {
     test('unbound characters return null', () {
       expect(Keymap.resolveChar('z'), isNull);
       expect(Keymap.resolveChar('#'), isNull);
+    });
+
+    test('Space + l resolves to moveLeft', () {
+      expect(Keymap.resolveSpace(LogicalKeyboardKey.keyL), DawAction.moveLeft);
+      expect(
+        Keymap.resolveSpace(LogicalKeyboardKey.keyL, shift: true),
+        DawAction.moveBeatLeft,
+      );
+      expect(Keymap.resolveSpaceChar('l'), DawAction.moveLeft);
+      expect(Keymap.resolveSpaceChar('L'), DawAction.moveBeatLeft);
+      expect(Keymap.resolveSpace(LogicalKeyboardKey.keyH), isNull);
     });
   });
 

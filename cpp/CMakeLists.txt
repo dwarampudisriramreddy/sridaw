@@ -84,6 +84,7 @@ add_subdirectory(${fluidsynth_SOURCE_DIR} ${fluidsynth_BINARY_DIR} EXCLUDE_FROM_
 add_library(sridaw_juce SHARED
     src/audio_engine.cpp
     src/gm_synth_processor.cpp
+    src/sample_synth_processor.cpp
     src/gain_pan_processor.cpp
     src/ffi_bridge.cpp
 )
@@ -112,6 +113,7 @@ target_compile_definitions(sridaw_juce PRIVATE
     # WebKit headers on the build machine.
     JUCE_USE_CURL=0
     JUCE_WEB_BROWSER=0
+    JUCE_USE_OGGVORBIS=1
 )
 
 # Ensure C++17 or C++20 for modern JUCE

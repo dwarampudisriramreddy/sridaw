@@ -33,6 +33,7 @@ public:
     void setChannelSolo (int channel, bool solo, bool anySoloActive);
     void setChannelProgram (int channel, int program);   // 0..127 GM program
     int  getChannelProgram (int channel) const;
+    void setChannelSamplerEnabled (int channel, bool enabled);
 
     void playNote (int channel, int note, int velocity);
     void stopNote (int channel, int note);
@@ -81,6 +82,7 @@ private:
         float pan = 0.0f;
         bool  muted = false;
         bool  solo = false;
+        bool  samplerEnabled = false;
         int   program = 0;
         int   cc7 = 100;
         int   cc10 = 64;

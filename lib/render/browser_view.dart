@@ -92,36 +92,47 @@ class BrowserView extends StatelessWidget {
   Widget _buildHeader(GmInstrument? selected) {
     return Container(
       height: 44,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       decoration: const BoxDecoration(
         border: Border(bottom: BorderSide(color: DawColors.borderSoft)),
       ),
-      child: Row(
-        children: [
-          Text('INSTRUMENTS', style: DawFonts.display(size: 12, spacing: 2)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              activeDrum
-                  ? '${project.track.name} · drum kit '
-                        '${gmDrumKitName(activeProgram)}'
-                  : '${project.track.name} · GM ${activeProgram.toString().padLeft(3, '0')} '
-                        '${gmProgramName(activeProgram)}',
-              overflow: TextOverflow.ellipsis,
-              style: DawFonts.uiSmall.copyWith(color: DawColors.textMuted),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Flexible(
-            child: Text(
-              'h/l family · j/k program · i load',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.right,
-              style: DawFonts.uiSmall.copyWith(color: DawColors.textFaint),
-            ),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 260;
+          return Row(
+            children: [
+              Text(
+                compact ? 'INST' : 'INSTRUMENTS',
+                style: DawFonts.display(size: 12, spacing: 2),
+              ),
+              SizedBox(width: compact ? 4 : 12),
+              Expanded(
+                child: Text(
+                  activeDrum
+                      ? '${project.track.name} · drum kit '
+                            '${gmDrumKitName(activeProgram)}'
+                      : '${project.track.name} · GM '
+                            '${activeProgram.toString().padLeft(3, '0')} '
+                            '${gmProgramName(activeProgram)}',
+                  overflow: TextOverflow.ellipsis,
+                  style: DawFonts.uiSmall.copyWith(color: DawColors.textMuted),
+                ),
+              ),
+              if (!compact) ...[
+                const SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    'h/l family · j/k program · i load',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: DawFonts.uiSmall.copyWith(color: DawColors.textFaint),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
       ),
     );
   }

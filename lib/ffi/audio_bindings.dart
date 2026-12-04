@@ -70,6 +70,11 @@ typedef _SetPlayheadTimeDart = void Function(double seconds);
 typedef _AllSoundsOffC = ffi.Void Function();
 typedef _AllSoundsOffDart = void Function();
 
+typedef _RenderWavC = ffi.Bool Function(
+    ffi.Pointer<Utf8> path, ffi.Double durationSeconds, ffi.Int32 sampleRate);
+typedef _RenderWavDart = bool Function(
+    ffi.Pointer<Utf8> path, double durationSeconds, int sampleRate);
+
 class AudioEngineBridge {
   late final ffi.DynamicLibrary _lib;
   
@@ -97,6 +102,7 @@ class AudioEngineBridge {
   late final _GetPlayheadTimeDart _getPlayheadTime;
   _SetPlayheadTimeDart? _setPlayheadTime;
   _AllSoundsOffDart? _allSoundsOff;
+  _RenderWavDart? _renderWav;
 
   /// Resolve the native bridge library.
   ///
@@ -185,6 +191,11 @@ class AudioEngineBridge {
     } catch (_) {
       _allSoundsOff = null;
     }
+    try {
+      _renderWav = _lib.lookupFunction<_RenderWavC, _RenderWavDart>('renderWav');
+    } catch (_) {
+      _renderWav = null;
+    }
   }
 
   bool initialize() => _initEngine();
@@ -254,4 +265,13 @@ class AudioEngineBridge {
   void setPlayheadTime(double seconds) => _setPlayheadTime?.call(seconds);
 
   void allSoundsOff() => _allSoundsOff?.call();
+
+  bool renderWav(String path, double durationSeconds, int sampleRate) {
+    final fn = _renderWav;
+    if (fn == null) return false;
+    final pathPtr = path.toNativeUtf8();
+    final result = fn(pathPtr, durationSeconds, sampleRate);
+    malloc.free(pathPtr);
+    return result;
+  }
 }

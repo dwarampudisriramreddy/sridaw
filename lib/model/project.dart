@@ -30,6 +30,9 @@ class Track {
   bool solo;
   int volume; // 0..127
   int pan; // -64..63
+  String? samplePath;
+  String? sampleName;
+  int rootPitch; // MIDI pitch for 1.0x sample playback (default C4 = 60)
   List<Note> notes;
 
   Track({
@@ -42,10 +45,26 @@ class Track {
     this.solo = false,
     this.volume = 100,
     this.pan = 0,
+    this.samplePath,
+    this.sampleName,
+    this.rootPitch = 60,
     List<Note>? notes,
   }) : notes = notes ?? [];
 
   int get program => instrument;
+
+  bool get isSampler =>
+      type == TrackType.sampler && (samplePath?.isNotEmpty ?? false);
+
+  String get displaySampleName {
+    final explicit = sampleName?.trim();
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final path = samplePath;
+    if (path == null || path.isEmpty) return 'Sampler';
+    final base = path.split(RegExp(r'[/\\]')).last;
+    final dot = base.lastIndexOf('.');
+    return dot > 0 ? base.substring(0, dot) : base;
+  }
 }
 
 /// The whole song. Kept intentionally small for M1/M2; patterns, automation and

@@ -89,6 +89,26 @@ void main() {
       expect(l.inGrid(1, l.gridY + 1), isFalse);
       expect(l.inGrid(l.gridX + 1, 1), isFalse);
     });
+
+    test('slider row bounds work for chromatic and scale-only modes', () {
+      expect(l.totalRows, 128);
+      expect(l.maxLowIndex, 128 - l.rows);
+      expect(l.pitchAtRowIndex(0), 0);
+      expect(l.pitchAtRowIndex(60), 60);
+      expect(l.pitchAtRowIndex(999), 127);
+
+      const scaled = RollLayout(
+        viewLowPitch: 60,
+        viewCol: 0,
+        width: 400,
+        height: 500,
+        scalePitches: [60, 62, 64, 65, 67, 69, 71, 72],
+      );
+      expect(scaled.totalRows, 8);
+      expect(scaled.maxLowIndex, 0);
+      expect(scaled.pitchAtRowIndex(0), 60);
+      expect(scaled.pitchAtRowIndex(4), 67);
+    });
   });
 
   group('grid pointer', () {

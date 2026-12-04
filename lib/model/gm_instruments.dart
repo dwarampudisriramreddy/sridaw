@@ -2,6 +2,8 @@
 /// families. Used by the instrument browser and the mixer program picker.
 library;
 
+import 'project.dart';
+
 class GmInstrument {
   final int program; // 0..127
   final String name;
@@ -218,4 +220,14 @@ String gmDrumKitName(int program) {
     if (k.program == program) return k.name;
   }
   return 'Drum Kit';
+}
+
+/// Human-readable instrument label for any [Track] (sampler sample name,
+/// drum kit name, or GM melodic program name).
+String trackInstrumentLabel(Track track) {
+  if (track.isSampler) return track.displaySampleName;
+  if (track.type == TrackType.drum || track.channel == 9) {
+    return gmDrumKitName(track.instrument);
+  }
+  return gmProgramName(track.instrument);
 }

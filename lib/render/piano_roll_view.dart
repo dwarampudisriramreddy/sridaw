@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
@@ -235,15 +236,30 @@ class PianoRollPainter extends CustomPainter {
       return;
     }
 
-    // Flat body. Unselected notes dim when something else is selected so the
-    // active selection reads clearly.
+    // LMMS-style beveled note block: bright top specular rim + velocity strip
     final hasSelection = scene.project.selection.isNotEmpty;
-    final body = selected ? scene.accent : DawColors.noteBody;
+    final body = selected ? scene.accent2 : DawColors.noteBody;
     final faded = hasSelection && !selected;
     canvas.drawRRect(
       rrect,
       Paint()..color = faded ? body.withValues(alpha: 0.45) : body,
     );
+
+    if (!faded) {
+      // Top bevel highlight
+      canvas.drawRect(
+        Rect.fromLTWH(rect.left + 1.5, rect.top + 1, math.max(0, rect.width - 3), 1.5),
+        Paint()..color = const Color(0x44FFFFFF),
+      );
+      // Bottom velocity bar
+      final velW = ((rect.width - 3) * (note.vel / 127.0)).clamp(0.0, rect.width - 3);
+      if (velW > 1) {
+        canvas.drawRect(
+          Rect.fromLTWH(rect.left + 1.5, rect.bottom - 2.5, velW, 1.5),
+          Paint()..color = const Color(0x55000000),
+        );
+      }
+    }
 
     // Selected notes get an accent halo plus a bright outline.
     if (selected) {
@@ -353,6 +369,14 @@ class PianoRollPainter extends CustomPainter {
       Rect.fromLTWH(x, gridTop, 1.5, gridH),
       Paint()..color = color,
     );
+    if (scene.isPlaying) {
+      final tri = Path()
+        ..moveTo(x + 0.75, gridTop)
+        ..lineTo(x - 4.5, gridTop - 7)
+        ..lineTo(x + 6, gridTop - 7)
+        ..close();
+      canvas.drawPath(tri, Paint()..color = color);
+    }
   }
 
   // ----------------------------------------------------------------- cursor
@@ -622,23 +646,25 @@ class PianoRollPainter extends CustomPainter {
   void _drawHelp(Canvas canvas, Size size) {
     const lines = [
       ('h j k l', 'move pointer'),
+      ('v b n m', 'bar L · oct down · oct up · bar R'),
       ('shift + move', 'beat / octave'),
-      ('w / b', 'next / prev note'),
+      ('w / B', 'next / prev note'),
       ('0 / \$', 'bar start / end'),
       ('gg / G', 'lowest / highest'),
       ('i / space', 'draw · on a selection: cycle note value'),
       ('i (selected)', '1/32 1/16 1/8 1/4 1/2 1'),
       ('x', 'erase'),
       ('r', 'replace pitch'),
-      ('CTRL', 'note/empty → grab/box · move · CTRL release'),
+      ('CTRL tap', 'note/empty → grab/box · then a = all'),
+      ('CTRL hold', 'sticky: a/d/z · r/y · 1-8 views'),
       ('c then M/m', 'chord mode: major / minor'),
       ('c then a/d/s/t', 'aug · dim · 7 · maj7'),
       ('[ / ]', 'shorter / longer note(s)'),
-      ('v / V', 'visual select'),
-      ('d / y / p', 'delete / yank / paste'),
+      ('P / V', 'paste after / before'),
+      ('d / y / p', 'delete / yank / open clip'),
       ('enter', 'play / pause'),
       ('.', 'stop'),
-      ('u / ctrl+r', 'undo / redo'),
+      ('u / ctrl+z', 'undo · ctrl+r/y redo'),
       (':', 'command line'),
       (':bpm N', 'tempo'),
       (':len N', 'note length'),
@@ -719,6 +745,255 @@ class PianoRollPainter extends CustomPainter {
       old.scene.accent != scene.accent ||
       old.scene.playCol != scene.playCol ||
       old.scene.isPlaying != scene.isPlaying ||
+      old.scene.layout.viewLowPitch != scene.layout.viewLowPitch ||
+      old.scene.layout.viewCol != scene.layout.viewCol ||
       old.scene.layout.width != scene.layout.width ||
       old.scene.layout.height != scene.layout.height;
+}
+
+/// Interactive scrollbar/slider for navigating the piano roll along one axis.
+///
+/// For [Axis.horizontal], `value = 0` is at the left edge and `maxValue` is at
+/// the right edge. When [inverted] is `true` (used for the vertical pitch
+/// axis), `value = 0` sits at the bottom and `maxValue` sits at the top.
+class RollSlider extends StatefulWidget {
+  final Axis axis;
+  final int value;
+  final int maxValue;
+  final int visibleSpan;
+  final int totalSpan;
+  final Color accent;
+  final bool inverted;
+  final ValueChanged<int> onChanged;
+
+  const RollSlider({
+    super.key,
+    required this.axis,
+    required this.value,
+    required this.maxValue,
+    required this.visibleSpan,
+    required this.totalSpan,
+    required this.accent,
+    required this.onChanged,
+    this.inverted = false,
+  });
+
+  @override
+  State<RollSlider> createState() => _RollSliderState();
+}
+
+class _RollSliderState extends State<RollSlider> {
+  static const double _trackPad = 2.0;
+  static const double _minThumb = 24.0;
+
+  bool _hovered = false;
+  bool _dragging = false;
+  double? _grabOffset;
+
+  ({double trackLen, double thumbLen, double maxTravel, double thumbStart})
+  _metrics(double outerLen) {
+    final trackLen = math.max(1.0, outerLen - _trackPad * 2);
+    final ratio = widget.totalSpan <= 0
+        ? 1.0
+        : (widget.visibleSpan / widget.totalSpan).clamp(0.0, 1.0);
+    final minThumb = math.min(_minThumb, trackLen);
+    final thumbLen = widget.maxValue <= 0
+        ? trackLen
+        : math.max(minThumb, trackLen * ratio).clamp(minThumb, trackLen);
+    final maxTravel = math.max(0.0, trackLen - thumbLen);
+    final norm = widget.maxValue <= 0
+        ? 0.0
+        : (widget.value.clamp(0, widget.maxValue) / widget.maxValue);
+    final posFraction = widget.inverted ? (1.0 - norm) : norm;
+    return (
+      trackLen: trackLen,
+      thumbLen: thumbLen,
+      maxTravel: maxTravel,
+      thumbStart: posFraction * maxTravel,
+    );
+  }
+
+  double _coord(Offset local) =>
+      (widget.axis == Axis.horizontal ? local.dx : local.dy) - _trackPad;
+
+  void _emitForThumbStart(double thumbStart, double maxTravel) {
+    if (widget.maxValue <= 0 || maxTravel <= 0) return;
+    final posFraction = (thumbStart / maxTravel).clamp(0.0, 1.0);
+    final norm = widget.inverted ? (1.0 - posFraction) : posFraction;
+    final next = (norm * widget.maxValue).round().clamp(0, widget.maxValue);
+    if (next != widget.value) {
+      widget.onChanged(next);
+    }
+  }
+
+  void _onPanDown(DragDownDetails details, double outerLen) {
+    final m = _metrics(outerLen);
+    final p = _coord(details.localPosition);
+    final inThumb = p >= m.thumbStart && p <= m.thumbStart + m.thumbLen;
+    setState(() => _dragging = true);
+    if (inThumb) {
+      _grabOffset = p - m.thumbStart;
+      return;
+    }
+    _grabOffset = m.thumbLen / 2;
+    final nextStart = (p - _grabOffset!).clamp(0.0, m.maxTravel);
+    _emitForThumbStart(nextStart, m.maxTravel);
+  }
+
+  void _onPanUpdate(DragUpdateDetails details, double outerLen) {
+    final m = _metrics(outerLen);
+    final grab = _grabOffset ?? (m.thumbLen / 2);
+    final nextStart = (_coord(details.localPosition) - grab).clamp(
+      0.0,
+      m.maxTravel,
+    );
+    _emitForThumbStart(nextStart, m.maxTravel);
+  }
+
+  void _endDrag() {
+    if (!_dragging && _grabOffset == null) return;
+    setState(() {
+      _dragging = false;
+      _grabOffset = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final outerLen = widget.axis == Axis.horizontal
+            ? constraints.maxWidth
+            : constraints.maxHeight;
+        final m = _metrics(outerLen);
+        final cursor = widget.maxValue <= 0
+            ? SystemMouseCursors.basic
+            : (_dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab);
+        return MouseRegion(
+          cursor: cursor,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
+            onPanDown: (d) => _onPanDown(d, outerLen),
+            onPanUpdate: (d) => _onPanUpdate(d, outerLen),
+            onPanEnd: (_) => _endDrag(),
+            onPanCancel: _endDrag,
+            child: SizedBox.expand(
+              child: CustomPaint(
+                painter: _RollSliderPainter(
+                  axis: widget.axis,
+                  thumbStart: _trackPad + m.thumbStart,
+                  thumbLen: m.thumbLen,
+                  accent: widget.accent,
+                  hovered: _hovered,
+                  dragging: _dragging,
+                  scrollable: widget.maxValue > 0,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _RollSliderPainter extends CustomPainter {
+  final Axis axis;
+  final double thumbStart;
+  final double thumbLen;
+  final Color accent;
+  final bool hovered;
+  final bool dragging;
+  final bool scrollable;
+
+  const _RollSliderPainter({
+    required this.axis,
+    required this.thumbStart,
+    required this.thumbLen,
+    required this.accent,
+    required this.hovered,
+    required this.dragging,
+    required this.scrollable,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final horizontal = axis == Axis.horizontal;
+
+    // Recessed track well + subtle divider edge against the grid.
+    canvas.drawRect(Offset.zero & size, Paint()..color = DawColors.lcdBg);
+    canvas.drawRect(
+      horizontal
+          ? Rect.fromLTWH(0, 0, size.width, 1)
+          : Rect.fromLTWH(0, 0, 1, size.height),
+      Paint()..color = DawColors.border,
+    );
+
+    final thumbRect = horizontal
+        ? Rect.fromLTWH(thumbStart, 2.5, thumbLen, math.max(2.0, size.height - 4.5))
+        : Rect.fromLTWH(2.5, thumbStart, math.max(2.0, size.width - 4.5), thumbLen);
+    final rrect = RRect.fromRectAndRadius(thumbRect, const Radius.circular(3));
+
+    final Color fill;
+    final Color border;
+    if (!scrollable) {
+      fill = DawColors.surface;
+      border = DawColors.borderSoft;
+    } else if (dragging) {
+      fill = Color.lerp(DawColors.surfaceHi, accent, 0.25)!;
+      border = accent;
+    } else if (hovered) {
+      fill = DawColors.surfaceHi;
+      border = DawColors.textFaint;
+    } else {
+      fill = DawColors.surfaceAlt;
+      border = DawColors.border;
+    }
+
+    canvas.drawRRect(rrect, Paint()..color = fill);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = border,
+    );
+
+    if (scrollable && thumbLen >= 18) {
+      final gripColor = dragging ? accent : DawColors.textFaint;
+      final cx = thumbRect.center.dx;
+      final cy = thumbRect.center.dy;
+      final gripPaint = Paint()
+        ..color = gripColor.withValues(alpha: dragging ? 0.9 : 0.65)
+        ..strokeWidth = 1;
+      for (final offset in const [-3.0, 0.0, 3.0]) {
+        if (horizontal) {
+          canvas.drawLine(
+            Offset(cx + offset, thumbRect.top + 3),
+            Offset(cx + offset, thumbRect.bottom - 3),
+            gripPaint,
+          );
+        } else {
+          canvas.drawLine(
+            Offset(thumbRect.left + 3, cy + offset),
+            Offset(thumbRect.right - 3, cy + offset),
+            gripPaint,
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _RollSliderPainter old) =>
+      old.axis != axis ||
+      old.thumbStart != thumbStart ||
+      old.thumbLen != thumbLen ||
+      old.accent != accent ||
+      old.hovered != hovered ||
+      old.dragging != dragging ||
+      old.scrollable != scrollable;
 }
