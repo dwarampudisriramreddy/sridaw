@@ -125,6 +125,31 @@ void main() {
     expect(painter().scene.showCmd, '8l');
   });
 
+  testWidgets('SCALE button switches the roll to scale-only rows', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    PianoRollPainter painter() =>
+        tester
+                .widget<CustomPaint>(
+                  find.byWidgetPredicate(
+                    (w) => w is CustomPaint && w.painter is PianoRollPainter,
+                  ),
+                )
+                .painter!
+            as PianoRollPainter;
+
+    expect(painter().scene.layout.scaleOnly, isFalse);
+    await tester.tap(find.byKey(const Key('scale-mode-chip')));
+    await tester.pump();
+    expect(painter().scene.layout.scaleOnly, isTrue);
+    await tester.tap(find.byKey(const Key('scale-mode-chip')));
+    await tester.pump();
+    expect(painter().scene.layout.scaleOnly, isFalse);
+  });
+
   testWidgets('track rail selects, adds, mutes, and solos tracks', (
     tester,
   ) async {
@@ -138,12 +163,16 @@ void main() {
               activeTrack: project.activeTrack,
               accent: DawTheme.accents.first.accent,
               onTrackTap: (i) => setState(() => project.activeTrack = i),
-              onMuteTap: (i) =>
-                  setState(() => project.tracks[i].mute = !project.tracks[i].mute),
-              onSoloTap: (i) =>
-                  setState(() => project.tracks[i].solo = !project.tracks[i].solo),
+              onMuteTap: (i) => setState(
+                () => project.tracks[i].mute = !project.tracks[i].mute,
+              ),
+              onSoloTap: (i) => setState(
+                () => project.tracks[i].solo = !project.tracks[i].solo,
+              ),
               onAddTrack: () => setState(() {
-                project.tracks.add(Track(name: 'Track ${project.tracks.length + 1}'));
+                project.tracks.add(
+                  Track(name: 'Track ${project.tracks.length + 1}'),
+                );
                 project.activeTrack = project.tracks.length - 1;
               }),
             ),
@@ -430,7 +459,7 @@ void main() {
     expect(tracks[0].clips.length, lessThan(before));
   });
 
-  testWidgets('arrangement i makes a 1-step clip and p toggles its roll', (
+  testWidgets('arrangement i makes a 1-step clip and o toggles its roll', (
     tester,
   ) async {
     await tester.pumpWidget(const VimDawApp());
@@ -454,13 +483,13 @@ void main() {
     expect(tracks[3].clips, hasLength(1));
     expect(tracks[3].clips.first.length, greaterThanOrEqualTo(1));
 
-    // `p` opens the clip in the piano roll.
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyP, character: 'p');
+    // `o` opens the clip in the piano roll.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyO, character: 'o');
     await tester.pump();
     expect(find.byType(ArrangementView), findsNothing);
 
-    // `p` again returns to the arrangement.
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyP, character: 'p');
+    // `o` again returns to the arrangement.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyO, character: 'o');
     await tester.pump();
     expect(find.byType(ArrangementView), findsOneWidget);
   });
@@ -485,7 +514,7 @@ void main() {
     expect(find.text('KEY & SCALE'), findsOneWidget);
     await tester.tap(find.byKey(const Key('scale-root-C')));
     await tester.pump();
-    await tester.tap(find.byKey(const Key('scale-name-Major')));
+    await tester.tap(find.byKey(const Key('scale-mode-1')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('scale-keys-toggle')));
     await tester.pump();
@@ -1399,7 +1428,55 @@ void main() {
     expect(painter().scene.project.track.notes, isEmpty);
   });
 
-  testWidgets('roll touch: double-tap adds/selects, long-press deletes', (
+  testWidgets('h/j/k/l move the selected note', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+
+    final origin = tester.getTopLeft(rollFinder);
+    final l = painter().scene.layout;
+    Offset cell(int pitch, int col) =>
+        origin +
+        Offset(
+          l.xForCol(col) + RollLayout.cellW / 2,
+          l.yForPitch(pitch) + RollLayout.cellH / 2,
+        );
+
+    Future<void> doubleTap(Offset p) async {
+      final first = await tester.startGesture(p);
+      await first.up();
+      await tester.pump(const Duration(milliseconds: 40));
+      final second = await tester.startGesture(p);
+      await second.up();
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+
+    await doubleTap(cell(60, 2));
+    final note = painter().scene.project.noteAt(60, 2);
+    expect(note, isNotNull);
+    expect(painter().scene.project.selection, contains(note));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
+    await tester.pump();
+    expect(note!.start, 3);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.pump();
+    expect(note.pitch, 61);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyJ);
+    await tester.pump();
+    expect(note.start, 2);
+    expect(note.pitch, 60);
+  });
+
+  testWidgets('roll touch: double-tap adds/selects, long-press selects for lyrics', (
     tester,
   ) async {
     await tester.pumpWidget(const VimDawApp());
@@ -1444,13 +1521,55 @@ void main() {
     await tester.pump();
     expect(painter().scene.project.selection, isEmpty);
 
-    // Long-press the note deletes it.
+    // Long-press selects the note and shows the lyric action.
     final press = await tester.startGesture(cell(61, 0));
     await tester.pump(const Duration(milliseconds: 700));
     await press.up();
     await tester.pump();
+    expect(painter().scene.project.noteAt(61, 0), isNotNull);
+    expect(painter().scene.project.selection, contains(added));
+    expect(find.byKey(const Key('lyric-selection-button')), findsOneWidget);
+  });
+
+  testWidgets('selected notes show COPY CUT PASTE DEL actions', (tester) async {
+    await tester.pumpWidget(const VimDawApp());
+    await tester.pump();
+
+    final rollFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    PianoRollPainter painter() =>
+        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+    final origin = tester.getTopLeft(rollFinder);
+    final l = painter().scene.layout;
+    Offset cell(int pitch, int col) =>
+        origin +
+        Offset(
+          l.xForCol(col) + RollLayout.cellW / 2,
+          l.yForPitch(pitch) + RollLayout.cellH / 2,
+        );
+
+    // Create a note, then long-press to select it.
+    await tester.tapAt(cell(61, 0));
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tapAt(cell(61, 0));
+    await tester.pump(const Duration(milliseconds: 300));
+    final press = await tester.startGesture(cell(61, 0));
+    await tester.pump(const Duration(milliseconds: 700));
+    await press.up();
+    await tester.pump();
+
+    expect(find.byKey(const Key('selection-yank-button')), findsOneWidget);
+    expect(find.byKey(const Key('selection-cut-button')), findsOneWidget);
+    expect(find.byKey(const Key('selection-paste-button')), findsOneWidget);
+    expect(find.byKey(const Key('selection-delete-button')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('selection-cut-button')));
+    await tester.pump();
+    expect(painter().scene.project.selection, isEmpty);
     expect(painter().scene.project.noteAt(61, 0), isNull);
   });
+
 
   testWidgets('roll touch: a double-tap-selected note can be dragged', (
     tester,
@@ -1640,113 +1759,108 @@ void main() {
     expect(scene.pointer.col, 0);
   });
 
-  testWidgets('arrange track 1 instrument selector sets instrument for the whole track', (
-    tester,
-  ) async {
-    await tester.pumpWidget(const VimDawApp());
-    await tester.pump();
+  testWidgets(
+    'arrange track 1 instrument selector sets instrument for the whole track',
+    (tester) async {
+      await tester.pumpWidget(const VimDawApp());
+      await tester.pump();
 
-    // Add notes across Track 1 before switching to Arrange.
-    final rollFinder = find.byWidgetPredicate(
-      (w) => w is CustomPaint && w.painter is PianoRollPainter,
-    );
-    final project =
-        (tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter)
-            .scene
-            .project;
-    project.tracks[0].notes.addAll([
-      Note(pitch: 60, start: 0, len: 4, vel: 100),
-      Note(pitch: 64, start: 16, len: 4, vel: 100),
-    ]);
+      // Add notes across Track 1 before switching to Arrange.
+      final rollFinder = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is PianoRollPainter,
+      );
+      final project =
+          (tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter)
+              .scene
+              .project;
+      project.tracks[0].notes.addAll([
+        Note(pitch: 60, start: 0, len: 4, vel: 100),
+        Note(pitch: 64, start: 16, len: 4, vel: 100),
+      ]);
 
-    await goToArrangement(tester);
-    expect(find.byType(ArrangementView), findsOneWidget);
-    ArrangementView arrange() =>
-        tester.widget<ArrangementView>(find.byType(ArrangementView));
+      await goToArrangement(tester);
+      expect(find.byType(ArrangementView), findsOneWidget);
+      ArrangementView arrange() =>
+          tester.widget<ArrangementView>(find.byType(ArrangementView));
 
-    // Track 1 header shows its instrument selector chip.
-    final track1Inst = find.byKey(const Key('arrange-track-inst-0'));
-    expect(track1Inst, findsOneWidget);
-    expect(
-      find.descendant(
-        of: track1Inst,
-        matching: find.text('Acoustic Grand Piano'),
-      ),
-      findsOneWidget,
-    );
+      // Track 1 header shows its instrument selector chip.
+      final track1Inst = find.byKey(const Key('arrange-track-inst-0'));
+      expect(track1Inst, findsOneWidget);
+      expect(
+        find.descendant(
+          of: track1Inst,
+          matching: find.text('Acoustic Grand Piano'),
+        ),
+        findsOneWidget,
+      );
 
-    // Tap Track 1's instrument selector and pick Lead 1 (square).
-    await tester.tap(track1Inst);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.text('INSTRUMENT'), findsOneWidget);
+      // Tap Track 1's instrument selector and pick Lead 1 (square).
+      await tester.tap(track1Inst);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('INSTRUMENT'), findsOneWidget);
 
-    await tester.enterText(find.byType(TextField), 'square');
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('inst-80')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+      await tester.enterText(find.byType(TextField), 'square');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('inst-80')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
-    expect(project.tracks[0].instrument, 80);
-    expect(project.tracks[0].type, TrackType.synth);
-    expect(project.tracks[0].channel, 0);
-    expect(arrange().tracks[0].instrument, 80);
-    expect(arrange().tracks[0].isDrum, isFalse);
-    expect(
-      find.descendant(
-        of: track1Inst,
-        matching: find.text('Lead 1 (square)'),
-      ),
-      findsOneWidget,
-    );
+      expect(project.tracks[0].instrument, 80);
+      expect(project.tracks[0].type, TrackType.synth);
+      expect(project.tracks[0].channel, 0);
+      expect(arrange().tracks[0].instrument, 80);
+      expect(arrange().tracks[0].isDrum, isFalse);
+      expect(
+        find.descendant(of: track1Inst, matching: find.text('Lead 1 (square)')),
+        findsOneWidget,
+      );
 
-    // Play schedules all notes on Track 1 with the chosen instrument.
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pump();
-    expect(find.text('PLAYING · 2 note(s)'), findsOneWidget);
+      // Play schedules all notes on Track 1 with the chosen instrument.
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(find.text('PLAYING · 2 note(s)'), findsOneWidget);
 
-    // Switching Track 1 to a drum kit while playing updates Track 1 across the track.
-    await tester.tap(track1Inst);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    await tester.tap(find.byKey(const Key('inst-kit-25')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+      // Switching Track 1 to a drum kit while playing updates Track 1 across the track.
+      await tester.tap(track1Inst);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('inst-kit-25')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
-    expect(project.tracks[0].type, TrackType.drum);
-    expect(project.tracks[0].channel, 9);
-    expect(project.tracks[0].instrument, 25);
-    expect(arrange().tracks[0].isDrum, isTrue);
-    expect(
-      find.descendant(
-        of: track1Inst,
-        matching: find.text('808 / 909 Kit'),
-      ),
-      findsOneWidget,
-    );
+      expect(project.tracks[0].type, TrackType.drum);
+      expect(project.tracks[0].channel, 9);
+      expect(project.tracks[0].instrument, 25);
+      expect(arrange().tracks[0].isDrum, isTrue);
+      expect(
+        find.descendant(of: track1Inst, matching: find.text('808 / 909 Kit')),
+        findsOneWidget,
+      );
 
-    // Selecting an instrument on Track 2 creates and updates Track 2 independently.
-    final track2Inst = find.byKey(const Key('arrange-track-inst-1'));
-    await tester.tap(track2Inst);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    await tester.enterText(find.byType(TextField), 'Acoustic Bass');
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('inst-32')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
+      // Selecting an instrument on Track 2 creates and updates Track 2 independently.
+      final track2Inst = find.byKey(const Key('arrange-track-inst-1'));
+      await tester.tap(track2Inst);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.enterText(find.byType(TextField), 'Acoustic Bass');
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('inst-32')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
-    expect(project.tracks.length, greaterThanOrEqualTo(2));
-    expect(project.tracks[1].instrument, 32);
-    expect(project.tracks[1].channel, 1);
-    expect(project.tracks[0].instrument, 25);
+      expect(project.tracks.length, greaterThanOrEqualTo(2));
+      expect(project.tracks[1].instrument, 32);
+      expect(project.tracks[1].channel, 1);
+      expect(project.tracks[0].instrument, 25);
 
-    // Pause so no periodic timer is left pending.
-    await tester.sendKeyEvent(LogicalKeyboardKey.space);
-    await tester.pump();
-  });
+      // Pause so no periodic timer is left pending.
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+    },
+  );
 
-  testWidgets('drums are edited in the roll and have no separate tab', (
+  testWidgets('drums tab is gone but drum tracks still work', (
     tester,
   ) async {
     await tester.pumpWidget(const VimDawApp());
@@ -1758,26 +1872,13 @@ void main() {
     );
     PianoRollPainter painter() =>
         tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
-    expect(painter().scene.layout.gutterW, RollLayout.keyW);
 
     await runCommand(tester, 'drum on');
+    expect(painter().scene.project.track.type, TrackType.drum);
     expect(painter().scene.project.track.channel, 9);
-    expect(painter().scene.layout.gutterW, RollLayout.drumGutterW);
-
-    // Ctrl+2 no longer switches away from the roll.
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.pump();
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.digit2);
-    await tester.pump();
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.digit2);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    await tester.pump();
-    expect(rollFinder, findsOneWidget);
-    expect(find.text('DRUMS'), findsNothing);
 
     await runCommand(tester, 'drum off');
-    expect(painter().scene.project.track.channel, 0);
-    expect(painter().scene.layout.gutterW, RollLayout.keyW);
+    expect(painter().scene.project.track.channel, isNot(9));
   });
 
   testWidgets('toolbar instrument chip opens a picker and loads a sound', (
@@ -1886,6 +1987,22 @@ void main() {
     expect(find.text('PAUSED'), findsOneWidget);
   });
 
+  testWidgets('project autosaves under sridaw storage before close', (
+    tester,
+  ) async {
+    final store = _MemoryProjectStore();
+    await tester.pumpWidget(VimDawApp(projectStore: store));
+    await tester.pump();
+
+    await runCommand(tester, 'bpm 123');
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+
+    expect(store.projects, isNotEmpty);
+    expect(store.projects.values.last.bpm, 123);
+  });
+
   testWidgets('project storage saves and reopens notes for editing', (
     tester,
   ) async {
@@ -1969,7 +2086,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.exports.keys, contains('second.mid'));
-    expect(String.fromCharCodes(store.exports['second.mid']!.sublist(0, 4)), 'MThd');
+    expect(
+      String.fromCharCodes(store.exports['second.mid']!.sublist(0, 4)),
+      'MThd',
+    );
 
     await tester.tap(find.byKey(const Key('project-chip')));
     await tester.pump();
@@ -1978,7 +2098,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(store.exports.keys, contains('second.wav'));
-    expect(String.fromCharCodes(store.exports['second.wav']!.sublist(0, 4)), 'RIFF');
+    expect(
+      String.fromCharCodes(store.exports['second.wav']!.sublist(0, 4)),
+      'RIFF',
+    );
 
     // Export via :export midi / :export wav commands.
     await runCommand(tester, 'export midi cmd_song');

@@ -22,9 +22,13 @@ void main() {
       expect(Keymap.resolveChar('m'), DawAction.moveBarRight);
     });
 
-    test('case is preserved so V pastes before and P pastes after', () {
-      expect(Keymap.resolveChar('P'), DawAction.pasteAfter);
-      expect(Keymap.resolveChar('V'), DawAction.pasteBefore);
+    test('o opens the clip; y/x/p/V are not char-bound (use selection buttons)', () {
+      expect(Keymap.resolveChar('o'), DawAction.openClip);
+      expect(Keymap.resolveChar('p'), isNull);
+      expect(Keymap.resolveChar('P'), isNull);
+      expect(Keymap.resolveChar('x'), isNull);
+      expect(Keymap.resolveChar('y'), isNull);
+      expect(Keymap.resolveChar('V'), isNull);
       expect(Keymap.resolveChar('G'), DawAction.gotoLastLine);
     });
 
@@ -34,15 +38,17 @@ void main() {
       expect(Keymap.resolveCtrlChar('z'), DawAction.undo);
       expect(Keymap.resolveCtrlChar('y'), DawAction.redo);
       expect(Keymap.resolveCtrlChar('r'), DawAction.redo);
+      expect(Keymap.resolveCtrlChar('0'), DawAction.viewLyrics);
+      expect(Keymap.resolveCtrlChar('2'), isNull);
+      expect(Keymap.resolveCtrlChar('e'), DawAction.viewCode);
       expect(Keymap.resolveCtrlChar('4'), DawAction.viewMixer);
     });
 
     test('mode keys and command key resolve', () {
       expect(Keymap.resolveChar('i'), DawAction.drawToggle);
-      expect(Keymap.resolveChar('x'), DawAction.cutSelection);
-      expect(Keymap.resolveChar('X'), DawAction.cutSelection);
       expect(Keymap.resolveChar(':'), DawAction.enterCommand);
       expect(Keymap.resolveChar('u'), DawAction.undo);
+      expect(Keymap.resolveChar('d'), DawAction.deleteSelection);
     });
 
     test('unbound characters return null', () {

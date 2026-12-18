@@ -12,12 +12,33 @@ class Note {
   int len;
   int vel; // 0..127
 
-  Note({required this.pitch, required this.start, required this.len, this.vel = 100});
+  /// Syllable sung on this note, if the note came from the Lyrics tab.
+  String? lyric;
+
+  /// True when the syllable is followed by another syllable of the same word,
+  /// so the piano roll can render the division as `syl-`.
+  bool lyricContinues;
+
+  Note({
+    required this.pitch,
+    required this.start,
+    required this.len,
+    this.vel = 100,
+    this.lyric,
+    this.lyricContinues = false,
+  });
 
   int get end => start + len;
   bool contains(int otherStart) => otherStart >= start && otherStart < end;
 
-  Note copy() => Note(pitch: pitch, start: start, len: len, vel: vel);
+  Note copy() => Note(
+    pitch: pitch,
+    start: start,
+    len: len,
+    vel: vel,
+    lyric: lyric,
+    lyricContinues: lyricContinues,
+  );
 }
 
 class Track {

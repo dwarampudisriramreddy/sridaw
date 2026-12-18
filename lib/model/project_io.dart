@@ -56,6 +56,8 @@ class ProjectIO {
       'start': note.start,
       'len': note.len,
       'vel': note.vel,
+      if (note.lyric != null) 'lyric': note.lyric,
+      if (note.lyricContinues) 'lyricContinues': true,
     };
   }
 
@@ -65,6 +67,8 @@ class ProjectIO {
       start: json['start'] as int? ?? 0,
       len: json['len'] as int? ?? 4,
       vel: json['vel'] as int? ?? 100,
+      lyric: json['lyric'] as String?,
+      lyricContinues: json['lyricContinues'] as bool? ?? false,
     );
   }
 

@@ -14,7 +14,7 @@ import 'roll_layout.dart';
 
 /// A clip on the arrangement timeline.
 class ArrangementClip {
-  final String name;
+  String name;
   int trackIndex;
   int start; // in 16th-note steps
   int length; // in 16th-note steps
@@ -84,6 +84,7 @@ class ArrangementView extends StatefulWidget {
   final int? anchorStep;
   final int revision;
   final VoidCallback? onAddTrack;
+  final VoidCallback? onAddDrumTrack;
   final void Function(int trackIndex, ArrangementClip)? onClipTap;
   final void Function(int trackIndex, ArrangementClip)? onClipOpen;
   final void Function(int trackIndex, int step)? onTimelineTap;
@@ -113,6 +114,7 @@ class ArrangementView extends StatefulWidget {
     this.anchorStep,
     this.revision = 0,
     this.onAddTrack,
+    this.onAddDrumTrack,
     this.onClipTap,
     this.onClipOpen,
     this.onTimelineTap,
@@ -420,6 +422,7 @@ class _ArrangementViewState extends State<ArrangementView> {
           return Row(
             children: [
               _toolbarIcon(Icons.add, 'Add Track', widget.onAddTrack),
+              _toolbarIcon(Icons.grid_view_rounded, 'Add Drum Track', widget.onAddDrumTrack),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(

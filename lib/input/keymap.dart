@@ -62,6 +62,8 @@ enum DawAction {
   viewMixer,
   viewSample,
   viewAutomation,
+  viewLyrics,
+  viewCode,
   viewHelp,
   viewDebug,
   focusNext,
@@ -151,6 +153,8 @@ class Keymap {
         return shifted ? DawAction.prevNote : DawAction.moveOctaveDown;
       case LogicalKeyboardKey.keyN:
         return DawAction.moveOctaveUp;
+      case LogicalKeyboardKey.keyO:
+        return DawAction.openClip;
       case LogicalKeyboardKey.keyM:
         return DawAction.moveBarRight;
       case LogicalKeyboardKey.keyW:
@@ -171,8 +175,9 @@ class Keymap {
         return DawAction.cutSelection;
       case LogicalKeyboardKey.keyR:
         return DawAction.replacePitch;
-      case LogicalKeyboardKey.keyP:
-        return shift ? DawAction.pasteAfter : DawAction.openClip;
+
+      case LogicalKeyboardKey.keyO:
+        return DawAction.openClip;
       case LogicalKeyboardKey.keyU:
         return DawAction.undo;
       case LogicalKeyboardKey.keyY:
@@ -199,17 +204,24 @@ class Keymap {
   }
 
   /// Resolve a character delivered by an IME / soft keyboard into an action.
-  /// Exact case is tried first so `V` (paste before) is not flattened to `v`.
-  static DawAction? resolveChar(String ch) =>
-      _normal[ch] ?? _normal[ch.toLowerCase()];
+  /// Exact case is tried first so shifted letters keep their distinct binding.
+  static DawAction? resolveChar(String ch) {
+    if (_normal.containsKey(ch)) return _normal[ch];
+    final lower = ch.toLowerCase();
+    if (lower == ch) return _normal[ch];
+    // Uppercase letters only match explicit uppercase bindings (e.g. G, B).
+    return null;
+  }
 
   /// Space-modified keys (`Space + l` -> move left).
-  static DawAction? resolveSpace(LogicalKeyboardKey key, {bool shift = false}) =>
-      switch (key) {
-        LogicalKeyboardKey.keyL =>
-          shift ? DawAction.moveBeatLeft : DawAction.moveLeft,
-        _ => null,
-      };
+  static DawAction? resolveSpace(
+    LogicalKeyboardKey key, {
+    bool shift = false,
+  }) => switch (key) {
+    LogicalKeyboardKey.keyL =>
+      shift ? DawAction.moveBeatLeft : DawAction.moveLeft,
+    _ => null,
+  };
 
   static DawAction? resolveSpaceChar(String ch) => switch (ch) {
     'l' => DawAction.moveLeft,
@@ -227,8 +239,10 @@ class Keymap {
     LogicalKeyboardKey.keyZ => DawAction.undo,
     LogicalKeyboardKey.keyY => DawAction.redo,
     LogicalKeyboardKey.keyR => DawAction.redo,
-    // `2` is free: drums are edited in the roll now.
+    LogicalKeyboardKey.keyE => DawAction.viewCode,
+    LogicalKeyboardKey.digit0 => DawAction.viewLyrics,
     LogicalKeyboardKey.digit1 => DawAction.viewRoll,
+    LogicalKeyboardKey.digit2 => null,
     LogicalKeyboardKey.digit3 => DawAction.viewArrangement,
     LogicalKeyboardKey.digit4 => DawAction.viewMixer,
     LogicalKeyboardKey.digit5 => DawAction.viewSample,
@@ -251,8 +265,14 @@ class Keymap {
         return DawAction.redo;
       case 'r':
         return DawAction.redo;
+      case 'e':
+        return DawAction.viewCode;
+      case '0':
+        return DawAction.viewLyrics;
       case '1':
         return DawAction.viewRoll;
+      case '2':
+        return null;
       case '3':
         return DawAction.viewArrangement;
       case '4':
@@ -318,8 +338,9 @@ class Keymap {
   static int? countDigit(KeyEvent event) {
     if (event is! KeyDownEvent) return null;
     final kb = HardwareKeyboard.instance;
-    if (kb.isControlPressed || kb.isAltPressed || kb.isShiftPressed)
+    if (kb.isControlPressed || kb.isAltPressed || kb.isShiftPressed) {
       return null;
+    }
     return _digits[event.logicalKey];
   }
 
@@ -350,14 +371,9 @@ class Keymap {
     'G': DawAction.gotoLastLine,
     'gg': DawAction.lowestPitch,
     'i': DawAction.drawToggle,
-    'x': DawAction.cutSelection,
-    'X': DawAction.cutSelection,
-    'P': DawAction.pasteAfter,
-    'V': DawAction.pasteBefore,
     'u': DawAction.undo,
     'd': DawAction.deleteSelection,
-    'y': DawAction.yankSelection,
-    'p': DawAction.openClip,
+    'o': DawAction.openClip,
     's': DawAction.strumPrefix,
     'c': DawAction.chordPrefix,
     ' ': DawAction.playPause,

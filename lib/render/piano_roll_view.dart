@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../input/daw_input.dart';
@@ -32,6 +32,13 @@ class RollScene {
   final String showCmd;
   final int revision;
 
+  /// Raga degrees (relative to [scaleRoot]) to tint behind the grid:
+  /// Amsas are the melodic anchors, Nyasas the cadence notes, and Varjita the
+  /// excluded degrees.
+  final Set<int> amsaPcs;
+  final Set<int> varjitaPcs;
+  final Set<int> nyasaPcs;
+
   /// Corner a visual/box selection was anchored at, if any. The painter draws
   /// the live rectangle from this corner to the pointer.
   final ({int pitch, int col})? boxAnchor;
@@ -55,6 +62,9 @@ class RollScene {
     required this.showCmd,
     required this.revision,
     this.boxAnchor,
+    this.amsaPcs = const {},
+    this.varjitaPcs = const {},
+    this.nyasaPcs = const {},
   });
 }
 
@@ -129,14 +139,31 @@ class PianoRollPainter extends CustomPainter {
     for (final pitch in pitches) {
       final y = l.yForPitch(pitch).toDouble();
       final pc = ((pitch % 12) + 12) % 12;
-      final inScale = intervals.contains(
-        ((pc - scene.scaleRoot) % 12 + 12) % 12,
-      );
+      final rel = ((pc - scene.scaleRoot) % 12 + 12) % 12;
+      final inScale = intervals.contains(rel);
       final black = _isBlack(pc);
 
       Color row = black ? DawColors.rowBlack : DawColors.rowWhite;
       if (scene.showScale && inScale && !l.scaleOnly) {
         row = DawColors.rowScale;
+      }
+      if (scene.varjitaPcs.contains(rel)) {
+        row = Color.alphaBlend(
+          DawColors.warn.withValues(alpha: 0.10),
+          row,
+        );
+      }
+      if (scene.nyasaPcs.contains(rel)) {
+        row = Color.alphaBlend(
+          scene.accent2.withValues(alpha: 0.10),
+          row,
+        );
+      }
+      if (scene.amsaPcs.contains(rel)) {
+        row = Color.alphaBlend(
+          scene.accent.withValues(alpha: 0.15),
+          row,
+        );
       }
 
       canvas.drawRect(Rect.fromLTWH(gx, y, gw, h), Paint()..color = row);
@@ -279,8 +306,24 @@ class PianoRollPainter extends CustomPainter {
         ..color = selected ? DawColors.text : DawColors.noteEdge,
     );
 
-    // Scale-degree label when the note is wide enough.
-    if (w >= 22 && h >= 10) {
+    // Lyrics take priority over the scale-degree label; the trailing hyphen
+    // keeps a word's syllable division visible across adjacent notes.
+    final lyric = note.lyric;
+    if (lyric != null && w >= 12 && h >= 10) {
+      final label = note.lyricContinues ? '$lyric-' : lyric;
+      _text(
+        canvas,
+        label,
+        x + 6,
+        y + 2.5,
+        color: body.computeLuminance() > 0.5
+            ? const Color(0xDD000000)
+            : const Color(0xF2FFFFFF),
+        size: 9.5,
+        weight: FontWeight.w700,
+        maxWidth: math.max(0, w - 9),
+      );
+    } else if (w >= 22 && h >= 10) {
       _text(
         canvas,
         _noteLabel(note.pitch),
@@ -459,12 +502,13 @@ class PianoRollPainter extends CustomPainter {
         );
         final r = RRect.fromRectAndRadius(rect, const Radius.circular(2.5));
         Color bg = isCommon ? const Color(0xFF262626) : const Color(0xFF1A1A1A);
-        if (underCursor)
+        if (underCursor) {
           bg = scene.accent;
-        else if (selectedRow)
+        } else if (selectedRow) {
           bg = Color.lerp(bg, scene.accent2, 0.4)!;
-        else if (hasNote)
+        } else if (hasNote) {
           bg = Color.lerp(bg, scene.accent, 0.35)!;
+        }
         canvas.drawRRect(r, Paint()..color = bg);
         canvas.drawRRect(
           r,
@@ -545,21 +589,67 @@ class PianoRollPainter extends CustomPainter {
         );
       }
 
-      // Every key gets a vertical (rotated) note label so the narrow gutter
-      // stays readable. C keys are emphasised.
+      // Every key gets three compact horizontal labels: Western spelling,
+      // Sargam syllable and scale degree. Root keys are emphasised.
       final labelColor = underCursor
           ? (black ? const Color(0xE6FFFFFF) : const Color(0xE6000000))
           : black
           ? DawColors.textFaint
           : (isRoot ? DawColors.keyLabel : DawColors.textFaint);
-      _textVertical(
+      final rel = ((pc - scene.scaleRoot) % 12 + 12) % 12;
+      final intervals =
+          theory.scales[scene.scaleName] ?? theory.scales['Major']!;
+      final inScale = intervals.contains(rel);
+      final isAmsa = scene.amsaPcs.contains(rel);
+      final sargamColor = underCursor
+          ? labelColor
+          : isAmsa
+          ? scene.accent
+          : inScale
+          ? DawColors.text
+          : DawColors.textFaint;
+      final degree = _noteLabel(pitch);
+      final degreeColor = underCursor
+          ? labelColor
+          : isRoot
+          ? scene.accent
+          : inScale
+          ? DawColors.textDim
+          : DawColors.textFaint;
+      final top = y + (RollLayout.cellH - 8) / 2;
+      // Keep the three columns inside the key shape: black keys are shorter
+      // than white keys, so the label band follows the drawn key width.
+      final labelLeft = black ? 2.0 : 1.0;
+      final labelW = black ? keyW - 18.0 : keyW - 6.0;
+      _text(
         canvas,
         _pitchName(pitch),
-        black ? 21 : 13,
-        y + RollLayout.cellH / 2,
+        labelLeft + labelW * 0.18,
+        top,
         color: labelColor,
-        size: isRoot ? 9.5 : 8.5,
+        size: 7.0,
         weight: isRoot ? FontWeight.w700 : FontWeight.w500,
+        center: true,
+      );
+      _text(
+        canvas,
+        theory.sargamForPc(pc, scene.scaleRoot),
+        labelLeft + labelW * 0.50,
+        top,
+        color: sargamColor,
+        size: 7.0,
+        weight: isRoot ? FontWeight.w700 : FontWeight.w500,
+        center: true,
+      );
+      _text(
+        canvas,
+        degree,
+        labelLeft + labelW * 0.82,
+        top,
+        color: degreeColor,
+        size: 7.0,
+        weight: isRoot ? FontWeight.w700 : FontWeight.w600,
+        center: true,
       );
     }
 
@@ -702,6 +792,7 @@ class PianoRollPainter extends CustomPainter {
     double size = 12,
     FontWeight weight = FontWeight.w500,
     bool center = false,
+    double? maxWidth,
   }) {
     final tp = TextPainter(
       text: TextSpan(
@@ -709,33 +800,10 @@ class PianoRollPainter extends CustomPainter {
         style: TextStyle(color: color, fontSize: size, fontWeight: weight),
       ),
       textDirection: TextDirection.ltr,
-    )..layout();
+      maxLines: maxWidth == null ? null : 1,
+      ellipsis: maxWidth == null ? null : '\u2026',
+    )..layout(maxWidth: maxWidth ?? double.infinity);
     tp.paint(canvas, Offset(center ? x - tp.width / 2 : x, y));
-  }
-
-  /// Draws [text] rotated a quarter-turn (reading bottom-to-top), centred on
-  /// (x, centerY). Used for the piano-key labels in the narrow key gutter.
-  void _textVertical(
-    Canvas canvas,
-    String text,
-    double x,
-    double centerY, {
-    required Color color,
-    double size = 9,
-    FontWeight weight = FontWeight.w500,
-  }) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(color: color, fontSize: size, fontWeight: weight),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    canvas.save();
-    canvas.translate(x, centerY);
-    canvas.rotate(-math.pi / 2);
-    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
-    canvas.restore();
   }
 
   @override
@@ -745,6 +813,9 @@ class PianoRollPainter extends CustomPainter {
       old.scene.accent != scene.accent ||
       old.scene.playCol != scene.playCol ||
       old.scene.isPlaying != scene.isPlaying ||
+      !setEquals(old.scene.amsaPcs, scene.amsaPcs) ||
+      !setEquals(old.scene.varjitaPcs, scene.varjitaPcs) ||
+      !setEquals(old.scene.nyasaPcs, scene.nyasaPcs) ||
       old.scene.layout.viewLowPitch != scene.layout.viewLowPitch ||
       old.scene.layout.viewCol != scene.layout.viewCol ||
       old.scene.layout.width != scene.layout.width ||

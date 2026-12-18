@@ -18,6 +18,92 @@ const List<String> noteNames = [
   'B',
 ];
 
+/// Sargam syllable for [pc] relative to [rootPc] (Sa). Uses Western accidentals
+/// so the label reads in both systems (e.g. Re♭ = komal Re, Ma♯ = tivra Ma).
+const List<String> sargamNames = [
+  'Sa',
+  'Re\u266d',
+  'Re',
+  'Ga\u266d',
+  'Ga',
+  'Ma',
+  'Ma\u266f',
+  'Pa',
+  'Dha\u266d',
+  'Dha',
+  'Ni\u266d',
+  'Ni',
+];
+
+String sargamForPc(int pc, int rootPc) {
+  final rel = ((pc - rootPc) % 12 + 12) % 12;
+  return sargamNames[rel];
+}
+
+/// Western interval name from Sa for a semitone distance (0..11).
+const List<String> westernIntervals = [
+  'P1',
+  'm2',
+  'M2',
+  'm3',
+  'M3',
+  'P4',
+  'TT',
+  'P5',
+  'm6',
+  'M6',
+  'm7',
+  'M7',
+];
+
+String intervalForPc(int pc, int rootPc) {
+  final rel = ((pc - rootPc) % 12 + 12) % 12;
+  return westernIntervals[rel];
+}
+
+
+/// Sargam syllable for [pc] relative to [rootPc] (Sa). Uses Western accidentals
+/// so the label reads in both systems (e.g. Re♭ = komal Re, Ma♯ = tivra Ma).
+
+/// Generic scale-degree number for a chromatic step from Sa (1-based, with
+/// flat/sharp for chromatic notes).
+const List<String> degreeNumbers = [
+  '1',
+  'b2',
+  '2',
+  'b3',
+  '3',
+  '4',
+  '#4',
+  '5',
+  'b6',
+  '6',
+  'b7',
+  '7',
+];
+
+/// Western names for the seven diatonic modes, indexed 0 = Ionian.
+const List<String> modeNames = [
+  'Ionian',
+  'Dorian',
+  'Phrygian',
+  'Lydian',
+  'Mixolydian',
+  'Aeolian',
+  'Locrian',
+];
+
+/// The [scales] key for each mode, indexed 0 = Ionian.
+const List<String> modeScaleNames = [
+  'Major',
+  'Dorian',
+  'Phrygian',
+  'Lydian',
+  'Mixolydian',
+  'Natural Minor',
+  'Locrian',
+];
+
 const Map<String, List<int>> scales = {
   'Major': [0, 2, 4, 5, 7, 9, 11],
   'Natural Minor': [0, 2, 3, 5, 7, 8, 10],
@@ -28,6 +114,31 @@ const Map<String, List<int>> scales = {
   'Locrian': [0, 1, 3, 5, 6, 8, 10],
   'Major Pentatonic': [0, 2, 4, 7, 9],
   'Minor Pentatonic': [0, 3, 5, 7, 10],
+  // Nagendra Bose, "The Melodic Types of Hindusthani Music", Ch. V-VI:
+  // the twenty Sa-Pa-tonic scales (Simple Group A/B and Chromatic A/B),
+  // reduced to their nearest 12-tone equal-temperament degrees. The book's
+  // comma-level (nonatone) distinctions cannot be kept on a MIDI grid, so
+  // these are the modal shapes the scales collapse to (Sa = 0).
+  'Primary 1': [0, 2, 4, 5, 7, 9, 11],
+  'Primary 2': [0, 2, 4, 5, 7, 9, 10],
+  'Primary 3': [0, 2, 3, 5, 7, 9, 10],
+  'Primary 4': [0, 2, 3, 5, 7, 8, 10],
+  'Primary 5': [0, 2, 3, 5, 7, 9, 10],
+  'Secondary 1': [0, 2, 3, 5, 7, 9, 11],
+  'Secondary 2': [0, 2, 3, 5, 7, 8, 11],
+  'Secondary 3': [0, 2, 4, 5, 7, 8, 11],
+  'Secondary 4': [0, 2, 4, 5, 7, 8, 10],
+  'Secondary 5': [0, 1, 4, 5, 7, 8, 11],
+  'Chromatic A1': [0, 3, 4, 5, 7, 9, 11],
+  'Chromatic A2': [0, 3, 4, 5, 7, 9, 10],
+  'Chromatic A3': [0, 3, 4, 5, 7, 8, 10],
+  'Chromatic A4': [0, 3, 4, 5, 7, 8, 11],
+  'Chromatic A5': [0, 3, 4, 5, 7, 10, 11],
+  'Chromatic B1': [0, 2, 3, 4, 7, 9, 11],
+  'Chromatic B2': [0, 2, 3, 4, 7, 9, 10],
+  'Chromatic B3': [0, 2, 3, 4, 7, 8, 10],
+  'Chromatic B4': [0, 2, 3, 4, 7, 8, 11],
+  'Chromatic B5': [0, 2, 3, 4, 7, 8, 9],
 };
 
 /// Returns [rootOffset(0), thirdOffset, fifthOffset] in semitones from the

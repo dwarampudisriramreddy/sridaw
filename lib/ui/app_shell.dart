@@ -18,6 +18,7 @@ import '../input/keyboard_controller.dart';
 import '../model/gm_instruments.dart';
 import '../model/drum_map.dart';
 import '../model/midi_export.dart';
+import '../model/music21_parse.dart';
 import '../model/project.dart';
 import '../model/project_store.dart';
 import '../model/wav_export.dart';
@@ -26,22 +27,29 @@ import '../render/arrangement_view.dart';
 import '../render/automation_view.dart';
 import '../render/beat_bassline_view.dart';
 import '../render/browser_view.dart';
+import '../render/code_view.dart';
 import '../render/debug_view.dart';
 import '../render/instrument_picker.dart';
 import '../render/lmms_sidebar.dart';
+import '../render/lyrics_view.dart';
+import '../render/lyric_note_editor.dart';
 import '../render/lmms_widgets.dart';
 import '../render/mixer_view.dart';
 import '../render/piano_roll_view.dart';
+import '../render/raga_guide_panel.dart';
 import '../render/project_picker.dart';
 import '../render/roll_layout.dart';
 import '../render/scale_picker.dart';
+import '../theory/hindustani.dart' as hin;
+import '../theory/lyrics_intonation.dart' show LyricSyllablePart;
+import '../theory/raga_data.dart';
+import '../theory/raga_phrases.dart';
 import '../theory/pattern_library.dart';
 import '../theory/theory_commands.dart' as tc;
 import 'daw_theme.dart';
 import 'focus_manager.dart' as focus_mgr;
 
-/// Tabs the user can reach. Beat+Bassline is labeled 'B+B' (not 'DRUMS', since
-/// drum editing also lives directly inside the roll).
+/// Tabs the user can reach.
 const List<ViewMode> _navViews = [
   ViewMode.roll,
   ViewMode.arrangement,
@@ -49,6 +57,8 @@ const List<ViewMode> _navViews = [
   ViewMode.mixer,
   ViewMode.sample,
   ViewMode.automation,
+  ViewMode.lyrics,
+  ViewMode.code,
   ViewMode.help,
   ViewMode.debug,
 ];
@@ -65,7 +75,7 @@ class AppShell extends StatefulWidget {
   State<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Project _project = Project.demo();
   final GridPointer _pointer = GridPointer(pitch: 60, col: 0);
   final DawAudioEngine _audio = DawAudioEngine();
@@ -193,6 +203,22 @@ class _AppShellState extends State<AppShell> {
   /// it is called without its own progression.
   List<tc.ChordSpec> _lastChords = [];
 
+  /// Last cycle chosen with `:tala`; the Hindusthani generators fall back to it
+  /// when no tala is named on the command line.
+  hin.Tala? _activeTala;
+
+  /// Raga currently selected in the key/scale picker, used to tint its
+  /// Amsa/Varjita/Nyasa rows in the roll.
+  Raga? _activeRaga;
+
+  /// Audition timers for raga phrase previews; cancelled when a new phrase is
+  /// previewed, inserted, or the shell is disposed.
+  final List<Timer> _ragaPreviewTimers = [];
+
+  final TextEditingController _lyricsController = TextEditingController(
+    text: 'Morning light is on the water\nCan you hear me call your name?',
+  );
+
   ({int pitch, int col})? _boxAnchor;
   bool _boxSelecting = false;
   bool _chordPending = false;
@@ -219,6 +245,7 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _blinkTimer = Timer.periodic(const Duration(milliseconds: 400), (_) {
       if (!mounted) return;
       setState(() {
@@ -264,12 +291,34 @@ class _AppShellState extends State<AppShell> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_autosaveBeforeClose());
+    }
+  }
+
+  Future<void> _autosaveBeforeClose() async {
+    try {
+      await _projectStore.save(_project);
+    } on Object {
+      // Best-effort autosave; explicit saves surface errors in the status bar.
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_autosaveBeforeClose());
     _blinkTimer?.cancel();
     _playTimer?.cancel();
     _showCmdTimer?.cancel();
+    _lyricsController.dispose();
     _rollTapTimer?.cancel();
     _audioRetryTimer?.cancel();
+    for (final timer in _ragaPreviewTimers) {
+      timer.cancel();
+    }
     _audio.shutdown();
     super.dispose();
   }
@@ -364,8 +413,16 @@ class _AppShellState extends State<AppShell> {
   bool get _ctrlActive =>
       _ctrlDown || _stickyCtrl || HardwareKeyboard.instance.isControlPressed;
 
+  /// Hardware keys the OS must own. Returning true from [_onKey] would swallow
+  /// them, so the phone shows the volume UI without changing the media stream.
+  static bool _isSystemKey(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.audioVolumeUp ||
+      key == LogicalKeyboardKey.audioVolumeDown ||
+      key == LogicalKeyboardKey.audioVolumeMute;
+
   bool _onKey(KeyEvent event) {
     final key = event.logicalKey;
+    if (_isSystemKey(key)) return false;
     final isCtrl =
         key == LogicalKeyboardKey.control ||
         key == LogicalKeyboardKey.controlLeft ||
@@ -797,7 +854,7 @@ class _AppShellState extends State<AppShell> {
         _selectAllNotes();
       case DawAction.openClip:
         if (_clipOpenTrack >= 0) {
-          // We opened this roll from a clip — `p` goes back to arrange.
+          // We opened this roll from a clip — `o` goes back to arrange.
           setState(() {
             _clipOpenTrack = -1;
             _view = ViewMode.arrangement;
@@ -883,6 +940,7 @@ class _AppShellState extends State<AppShell> {
         _touch();
       case DawAction.viewRoll:
         _setView(ViewMode.roll);
+
       case DawAction.viewBeatBassline:
         _setView(ViewMode.beatBassline);
       case DawAction.viewArrangement:
@@ -893,6 +951,10 @@ class _AppShellState extends State<AppShell> {
         _setView(ViewMode.sample);
       case DawAction.viewAutomation:
         _setView(ViewMode.automation);
+      case DawAction.viewLyrics:
+        _setView(ViewMode.lyrics);
+      case DawAction.viewCode:
+        _setView(ViewMode.code);
       case DawAction.viewHelp:
         _setView(ViewMode.help);
       case DawAction.viewDebug:
@@ -1415,6 +1477,10 @@ class _AppShellState extends State<AppShell> {
     } else if (_pointer.mode == InputMode.erase) {
       _pushUndo();
       _eraseLine(_pointer.pitch, _pointer.col, nPitch, nCol);
+    } else if (_project.selection.isNotEmpty &&
+        _pointer.mode != InputMode.draw &&
+        _pointer.mode != InputMode.erase) {
+      _moveSelectedNotes(dPitch * count, dCol * count);
     } else if (_pointer.mode == InputMode.replace && dPitch != 0) {
       _dragPitch(dPitch * count);
     }
@@ -1426,6 +1492,25 @@ class _AppShellState extends State<AppShell> {
     });
     _audio.previewNote(nPitch, velocity: 90, channel: _previewChannel);
     _ensureVisible();
+  }
+
+  /// Move the selected notes by whole rows/steps. The pointer follows, so a
+  /// selection can be nudged with h/j/k/l just like the cursor.
+  void _moveSelectedNotes(int dPitch, int dCol) {
+    if (dPitch == 0 && dCol == 0) return;
+    _pushUndo();
+    for (final note in _project.selection) {
+      note.pitch = _stepPitch(note.pitch, dPitch).clamp(0, 127).toInt();
+      note.start = (note.start + dCol).clamp(
+        0,
+        math.max(0, _project.totalSteps - note.len),
+      );
+    }
+    _status =
+        'moved ${_project.selection.length} selected note(s) '
+        '· ${dPitch > 0 ? '+${dPitch}' : dPitch} row(s), '
+        '${dCol > 0 ? '+${dCol}' : dCol} step(s)';
+    _statusError = false;
   }
 
   /// Move every CTRL-grabbed note; the pointer rides along so the grab sticks.
@@ -1899,10 +1984,9 @@ class _AppShellState extends State<AppShell> {
   /// Seconds one piano-roll step lasts at the project tempo.
   double get _secPerStep => 60.0 / _project.bpm / _project.stepsPerBeat;
 
-  /// Channel a note preview plays on: GM channel 10 whenever the drum view or
-  /// a drum track is active, otherwise the active track's own channel.
-  int get _previewChannel =>
-      (_view == ViewMode.drumMachine || isDrumTrack(_project.track))
+  /// Channel a note preview plays on: GM channel 10 for a drum track,
+  /// otherwise the active track's own channel.
+  int get _previewChannel => isDrumTrack(_project.track)
       ? drumMidiChannel
       : _project.track.channel;
 
@@ -2045,10 +2129,7 @@ class _AppShellState extends State<AppShell> {
     }
   }
 
-  Future<void> _exportWav({
-    String? name,
-    bool promptSaveDialog = false,
-  }) async {
+  Future<void> _exportWav({String? name, bool promptSaveDialog = false}) async {
     final requested = name == null || name.trim().isEmpty
         ? _project.name
         : name.trim();
@@ -2379,6 +2460,8 @@ class _AppShellState extends State<AppShell> {
         _statusError = false;
       case 'scale':
         _setScale(args);
+      case 'raga':
+        _cmdRaga(args);
       case 'chord':
         _makeChord(args);
       case 'prog':
@@ -2392,6 +2475,32 @@ class _AppShellState extends State<AppShell> {
         _cmdBeat(args);
       case 'drum':
         _cmdDrumTrack(args);
+      case 'tala':
+        _cmdTala(args);
+      case 'theka':
+        _cmdTheka(args);
+      case 'accent':
+        _cmdAccent(args);
+      case 'alapa':
+      case 'dhrupad':
+      case 'kheyal':
+      case 'tarana':
+      case 'tappa':
+      case 'thumri':
+        _cmdStyle(cmd, args);
+      case 'meed':
+        _applyOrnament(hin.Ornament.meed, args);
+      case 'gamak':
+        _applyOrnament(hin.Ornament.gamak, args);
+      case 'ash':
+        _applyOrnament(hin.Ornament.ash, args);
+      case 'gitkari':
+        _applyOrnament(hin.Ornament.gitkari, args);
+      case 'bhushika':
+        _applyOrnament(hin.Ornament.bhushika, args);
+      case 'turn':
+      case 'svaravarta':
+        _applyOrnament(hin.Ornament.turn, args);
       case 'inst':
       case 'instrument':
       case 'patch':
@@ -2462,6 +2571,11 @@ class _AppShellState extends State<AppShell> {
         } else {
           _setView(match.first);
         }
+      case 'lyrics':
+        _setView(ViewMode.lyrics);
+      case 'code':
+      case 'music21':
+        _setView(ViewMode.code);
       case 'help':
         _view = ViewMode.help;
         _status = 'help';
@@ -2638,6 +2752,20 @@ class _AppShellState extends State<AppShell> {
       _revision++;
     });
     _ensureVisible();
+  }
+
+  /// Ableton-style scale mode: hide every chromatic row and leave one row per
+  /// scale step. The keyboard gutter keeps showing Western + Sargam + degree
+  /// labels for the surviving rows.
+  void _toggleScaleMode() {
+    final on = !_scaleKeysOnly;
+    _applyScale(
+      _project.scaleRoot,
+      _project.scaleName,
+      keysOnly: on,
+      message:
+          'scale mode ${on ? 'on · only scale rows' : 'off · chromatic rows'}',
+    );
   }
 
   /// `:chord [type]` harmonises the selection (or the note under the cursor)
@@ -3015,6 +3143,265 @@ class _AppShellState extends State<AppShell> {
     _statusError = false;
   }
 
+  // ------------------------------------------------------- Hindusthani theory
+  /// Pull an optional tala name (possibly two words) and a trailing cycle
+  /// count off the argument list; `:theka teebra 3` or `:kheyal ektala`.
+  ({hin.Tala tala, int cycles}) _parseTalaArgs(
+    List<String> args, {
+    String fallback = 'Tritala',
+  }) {
+    final tokens = [...args];
+    var cycles = 1;
+    if (tokens.isNotEmpty) {
+      final n = int.tryParse(tokens.last);
+      if (n != null) {
+        cycles = n.clamp(1, 64);
+        tokens.removeLast();
+      }
+    }
+    var tala = tokens.isEmpty ? null : hin.findTala(tokens.join(' '));
+    tala ??= _activeTala;
+    tala ??= hin.findTala(fallback);
+    tala ??= hin.defaultTala;
+    return (tala: tala, cycles: cycles);
+  }
+
+  /// `:tala [name|none]` — choose the active cycle. `:tala` alone reports it.
+  void _cmdTala(List<String> args) {
+    if (args.isEmpty) {
+      final t = _activeTala;
+      _status = t == null
+          ? 'tala: none · options: ${hin.talaNames}'
+          : 'tala: ${t.name} · ${t.summary}';
+      _statusError = false;
+      return;
+    }
+    final first = args.first.toLowerCase();
+    if (first == 'none' || first == 'off') {
+      setState(() {
+        _activeTala = null;
+        _status = 'tala: cleared';
+        _statusError = false;
+        _revision++;
+      });
+      return;
+    }
+    final tala = hin.findTala(args.join(' '));
+    if (tala == null) {
+      _status = 'E: unknown tala "${args.join(' ')}" · ${hin.talaNames}';
+      _statusError = true;
+      return;
+    }
+    setState(() {
+      _activeTala = tala;
+      _status = 'tala ${tala.name} · ${tala.summary}';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  /// Switch the active track to the GM drum kit so a Theka can sound.
+  void _makeTrackDrum() {
+    final track = _project.track;
+    if (isDrumTrack(track)) return;
+    track.type = TrackType.drum;
+    track.instrument = 0;
+    track.channel = drumMidiChannel;
+    _audio.setTrackInstrument(drumMidiChannel, track.instrument);
+    _syncArrangeTrackFromProject(_project.activeTrack);
+  }
+
+  /// `:theka [tala] [cycles]` — one stroke per Pada: Sam=KICK, Tali=SNARE,
+  /// Khali=CLOSED HAT, placed from the cursor on the active (drum) track.
+  void _cmdTheka(List<String> args) {
+    final p = _parseTalaArgs(args);
+    final notes = hin.thekaNotes(
+      p.tala,
+      startCol: _pointer.col,
+      stepsPerMatra: _project.stepsPerBeat,
+      repeats: p.cycles,
+    );
+    _makeTrackDrum();
+    _addGenerated(
+      notes,
+      'theka ${p.tala.name} x${p.cycles} · '
+      'KICK=Sam SNARE=Tali HAT=Khali · ${notes.length} stroke(s)',
+    );
+    if (_playing) _scheduleSequence();
+  }
+
+  /// `:accent [tala]` — re-velocity the selection (or the whole track) from the
+  /// tala grid: Sam/Tali louder, Khali softer.
+  void _cmdAccent(List<String> args) {
+    final p = _parseTalaArgs(args);
+    final source = _project.selection.isNotEmpty
+        ? _project.selection.toList()
+        : _project.track.notes.toList();
+    if (source.isEmpty) {
+      _status = 'E: accent needs notes to re-velocity';
+      _statusError = true;
+      return;
+    }
+    final origin = source.map((n) => n.start).reduce(math.min);
+    _pushUndo();
+    final count = hin.applyTalaAccentsInPlace(
+      source,
+      p.tala,
+      originCol: origin,
+      stepsPerMatra: _project.stepsPerBeat,
+    );
+    setState(() {
+      _status = 'accent ${p.tala.name} · $count note(s)';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  /// `:alapa|:dhrupad|:kheyal|:tarana|:tappa|:thumri` — the Riti generators
+  /// from Part 5, built on the project's current key and scale.
+  void _cmdStyle(String style, List<String> args) {
+    final keyRoot = _project.scaleRoot;
+    final scaleName = _project.scaleName;
+    final step = _project.stepsPerBeat;
+    final bar = _project.stepsPerBar;
+    switch (style) {
+      case 'alapa':
+        final bars = (int.tryParse(args.isEmpty ? '' : args.first) ?? 2).clamp(
+          1,
+          64,
+        );
+        _addGenerated(
+          hin.alapaNotes(
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerBar: bar,
+            stepsPerBeat: step,
+            bars: bars,
+          ),
+          'alapa · $scaleName · $bars bar(s)',
+        );
+      case 'tappa':
+        final bars = (int.tryParse(args.isEmpty ? '' : args.first) ?? 2).clamp(
+          1,
+          64,
+        );
+        _addGenerated(
+          hin.tappaNotes(
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerBar: bar,
+            stepsPerBeat: step,
+            bars: bars,
+          ),
+          'tappa · $scaleName · $bars bar(s)',
+        );
+      case 'dhrupad':
+        final p = _parseTalaArgs(args, fallback: 'Chautala');
+        _addGenerated(
+          hin.dhrupadNotes(
+            tala: p.tala,
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerMatra: step,
+            cycles: p.cycles,
+          ),
+          'dhrupad ${p.tala.name} x${p.cycles} · $scaleName',
+        );
+      case 'kheyal':
+        final p = _parseTalaArgs(args);
+        _addGenerated(
+          hin.kheyalNotes(
+            tala: p.tala,
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerMatra: step,
+            cycles: p.cycles,
+          ),
+          'kheyal ${p.tala.name} x${p.cycles} · $scaleName',
+        );
+      case 'tarana':
+        final p = _parseTalaArgs(args);
+        _addGenerated(
+          hin.taranaNotes(
+            tala: p.tala,
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerMatra: step,
+            cycles: p.cycles,
+          ),
+          'tarana ${p.tala.name} x${p.cycles} · $scaleName',
+        );
+      case 'thumri':
+        final p = _parseTalaArgs(args, fallback: 'Dadra');
+        _addGenerated(
+          hin.thumriNotes(
+            tala: p.tala,
+            keyRoot: keyRoot,
+            scaleName: scaleName,
+            startCol: _pointer.col,
+            stepsPerMatra: step,
+            cycles: p.cycles,
+          ),
+          'thumri ${p.tala.name} x${p.cycles} · $scaleName',
+        );
+    }
+  }
+
+  /// `:meed|:gamak|:ash|:gitkari|:bhushika|:turn [up|down] [inv]` — decorate
+  /// the selection (or the note under the cursor). Each original note is
+  /// replaced by the ornament's notes and the new notes become the selection.
+  void _applyOrnament(hin.Ornament kind, List<String> args) {
+    final under = _project.noteAt(_pointer.pitch, _pointer.col);
+    final targets = _project.selection.isNotEmpty
+        ? _project.selection.toList()
+        : (under != null ? [under] : <Note>[]);
+    if (targets.isEmpty) {
+      _status = 'E: ${kind.name} needs a note under the cursor or a selection';
+      _statusError = true;
+      return;
+    }
+    final lowered = args.map((a) => a.toLowerCase()).toList();
+    final fromBelow =
+        !lowered.contains('up') &&
+        !lowered.contains('above') &&
+        !lowered.contains('high');
+    final inverted =
+        lowered.contains('inv') ||
+        lowered.contains('inverted') ||
+        lowered.contains('flip');
+    _pushUndo();
+    final created = <Note>[];
+    for (final n in targets) {
+      _project.track.notes.remove(n);
+      created.addAll(
+        hin.ornamentNote(
+          n,
+          kind: kind,
+          keyRoot: _project.scaleRoot,
+          scaleName: _project.scaleName,
+          fromBelow: fromBelow,
+          inverted: inverted,
+          stepsPerBeat: _project.stepsPerBeat,
+        ),
+      );
+    }
+    _extendBars(created);
+    _project.track.notes.addAll(created);
+    setState(() {
+      _project.selection
+        ..clear()
+        ..addAll(created);
+      _status = '${kind.name} · ${targets.length} note(s) → ${created.length}';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
   /// `:instrument piano` / `:inst 118` — name or program number lookup.
   void _cmdInstrument(List<String> args) {
     final q = args.join(' ').trim();
@@ -3133,6 +3520,246 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  void _previewRagaNotes(List<Note> notes) {
+    for (final timer in _ragaPreviewTimers) {
+      timer.cancel();
+    }
+    _ragaPreviewTimers.clear();
+    if (notes.isEmpty) return;
+    final msPerStep =
+        60000.0 / _project.bpm / math.max(1, _project.stepsPerBeat);
+    for (final note in notes) {
+      final delay = (note.start * msPerStep).round().clamp(0, 60000);
+      _ragaPreviewTimers.add(
+        Timer(Duration(milliseconds: delay), () {
+          _audio.previewNote(
+            note.pitch,
+            velocity: note.vel.clamp(1, 127),
+            channel: _previewChannel,
+          );
+        }),
+      );
+    }
+  }
+
+  void _insertRagaNotes(List<Note> notes, String label) {
+    _insertPhraseNotes(notes, 'raga $label');
+  }
+
+  void _insertLyricsNotes(List<Note> notes, String label) {
+    _insertPhraseNotes(notes, 'lyrics · $label');
+  }
+
+  List<Note> _notesInTimeOrder(Iterable<Note> notes) {
+    final ordered = notes.toList()
+      ..sort(
+        (a, b) => a.start == b.start
+            ? a.pitch.compareTo(b.pitch)
+            : a.start.compareTo(b.start),
+      );
+    return ordered;
+  }
+
+  String _lyricTextFor(List<Note> notes) {
+    final buffer = StringBuffer();
+    for (final note in notes) {
+      final lyric = note.lyric;
+      if (lyric == null || lyric.isEmpty) continue;
+      if (buffer.isNotEmpty) buffer.write(' ');
+      buffer.write(note.lyricContinues ? '$lyric-' : lyric);
+    }
+    return buffer.toString();
+  }
+
+  /// Long-press in the roll selects notes; this button opens the syllable
+  /// editor for the current selection.
+  Future<void> _openLyricNoteEditor() async {
+    final selected = _notesInTimeOrder(_project.selection);
+    if (selected.isEmpty) {
+      setState(() {
+        _status = 'E: long-press a note to select it first';
+        _statusError = true;
+        _revision++;
+      });
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(18),
+        child: LyricNoteEditor(
+          noteCount: selected.length,
+          initialText: _lyricTextFor(selected),
+          accent: _accent.accent,
+          onApply: (parts) => _applyLyricParts(selected, parts),
+        ),
+      ),
+    );
+  }
+
+  void _applyLyricParts(List<Note> notes, List<LyricSyllablePart> parts) {
+    final ordered = _notesInTimeOrder(notes);
+    if (ordered.isEmpty) return;
+    _pushUndo();
+    setState(() {
+      final placed = math.min(parts.length, ordered.length);
+      for (var i = 0; i < ordered.length; i++) {
+        final note = ordered[i];
+        if (i < parts.length) {
+          note.lyric = parts[i].text;
+          note.lyricContinues = parts[i].continues;
+        } else {
+          note.lyric = null;
+          note.lyricContinues = false;
+        }
+      }
+      if (parts.isEmpty) {
+        _status = 'lyrics cleared · ${ordered.length} note(s)';
+        _statusError = false;
+      } else {
+        _status =
+            'lyrics · $placed syllable(s) → $placed of ${ordered.length} note(s)';
+        _statusError = parts.length > ordered.length;
+      }
+      _revision++;
+    });
+  }
+
+  /// Applies edits from the Code tab back onto the piano-roll notes. Only
+  /// tracks declared in the script (or referenced by add_note calls) are
+  /// replaced, so untouched tracks and their settings survive.
+  void _applyCodeNotes(Music21ParseResult result, bool allTracks) {
+    var changed = false;
+    final indices = <int>{...result.definedTracks, ...result.notesByTrack.keys};
+    for (final index in indices) {
+      if (index < 0 || index >= _project.tracks.length) continue;
+      final next = result.notesForTrack(index).map((n) => n.copy()).toList();
+      if (!_sameNotes(_project.tracks[index].notes, next)) {
+        _project.tracks[index].notes = next;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    var maxEnd = 0;
+    for (final track in _project.tracks) {
+      for (final note in track.notes) {
+        if (note.end > maxEnd) maxEnd = note.end;
+      }
+    }
+    if (maxEnd > _project.totalSteps) {
+      _project.totalBars = (maxEnd / _project.stepsPerBar).ceilToDouble();
+    }
+    setState(() {
+      _status =
+          'code (${allTracks ? 'all' : 'active'}) → ${result.noteCount} note(s)';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  bool _sameNotes(List<Note> a, List<Note> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      final x = a[i];
+      final y = b[i];
+      if (x.pitch != y.pitch ||
+          x.start != y.start ||
+          x.len != y.len ||
+          x.vel != y.vel) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void _insertPhraseNotes(List<Note> notes, String label) {
+    if (notes.isEmpty) return;
+    for (final timer in _ragaPreviewTimers) {
+      timer.cancel();
+    }
+    _ragaPreviewTimers.clear();
+    final offset = _pointer.col;
+    final shifted = [
+      for (final note in notes)
+        Note(
+          pitch: note.pitch,
+          start: note.start + offset,
+          len: note.len,
+          vel: note.vel,
+          lyric: note.lyric,
+          lyricContinues: note.lyricContinues,
+        ),
+    ];
+    setState(() {
+      _addGenerated(shifted, '$label · ${notes.length} note(s)');
+      _revision++;
+    });
+  }
+
+  /// `:raga` opens the guide; `:raga <name|number>` selects a raga so its
+  /// Amsa/Varjita/Nyasa rows are tinted without opening the dialog; `:raga off`
+  /// clears the tint.
+  void _cmdRaga(List<String> args) {
+    if (args.isEmpty) {
+      _openRagaGuide();
+      return;
+    }
+    final query = args.join(' ');
+    if (query == 'off' || query == 'none' || query == 'clear') {
+      setState(() {
+        _activeRaga = null;
+        _status = 'raga guide off';
+        _statusError = false;
+        _revision++;
+      });
+      return;
+    }
+    final matches = searchRagas(query);
+    if (matches.isEmpty) {
+      setState(() {
+        _status = 'E: no raga "$query"';
+        _statusError = true;
+        _revision++;
+      });
+      return;
+    }
+    final raga = matches.first;
+    setState(() {
+      _activeRaga = raga;
+      _status = 'raga ${raga.number} ${raga.name} · ${cleanField(raga.amsas)}';
+      _statusError = false;
+      _revision++;
+    });
+  }
+
+  void _openRagaGuide() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(18),
+        child: RagaGuidePanel(
+          initialKeyRoot: _project.scaleRoot,
+          stepsPerBeat: _project.stepsPerBeat,
+          accent: _accent.accent,
+          onPreview: _previewRagaNotes,
+          onInsert: (notes, label) {
+            _insertRagaNotes(notes, label);
+            Navigator.of(ctx).pop();
+          },
+          onActiveChanged: (raga) {
+            if (!mounted) return;
+            setState(() {
+              _activeRaga = raga;
+              _revision++;
+            });
+          },
+        ),
+      ),
+    );
+  }
+
   void _openScalePicker() {
     showDialog<void>(
       context: context,
@@ -3143,9 +3770,23 @@ class _AppShellState extends State<AppShell> {
           activeRoot: _project.scaleRoot,
           activeScale: _project.scaleName,
           keysOnly: _scaleKeysOnly,
+          activeRagaNumber: _activeRaga?.number,
           accent: _accent.accent,
           onChanged: (root, scale, keysOnly) {
             _applyScale(root, scale, keysOnly: keysOnly);
+          },
+          onRagaChanged: (raga) {
+            setState(() {
+              _activeRaga = raga;
+              if (raga != null) {
+                _status =
+                    'raga ${raga.number} ${raga.name} · '
+                    '${theory.noteNames[_project.scaleRoot]} '
+                    '${_project.scaleName}';
+                _statusError = false;
+              }
+              _revision++;
+            });
           },
         ),
       ),
@@ -3409,21 +4050,44 @@ class _AppShellState extends State<AppShell> {
     _enterChordMode();
   }
 
-  /// Long-press deletes the note under the finger.
+  /// Long-press selects note(s) so lyrics can be assigned. On drum tracks it
+  /// keeps the old quick-delete gesture.
   void _onLongPressAt(Offset local) {
     final cell = _cellAt(local);
     if (cell == null) return;
     final note = _project.noteAt(cell.pitch, cell.col);
     if (note == null) return;
-    _pushUndo();
+    if (isDrumTrack(_project.track)) {
+      _pushUndo();
+      setState(() {
+        _project.track.notes.remove(note);
+        _project.selection.remove(note);
+        _grabNotes.remove(note);
+        _status = 'long-press · deleted hit';
+        _statusError = false;
+        _revision++;
+      });
+      return;
+    }
     setState(() {
-      _project.track.notes.remove(note);
-      _project.selection.remove(note);
-      _grabNotes.remove(note);
-      _status = 'long-press · deleted note';
+      _pointer.pitch = cell.pitch;
+      _pointer.col = cell.col;
+      if (_project.selection.contains(note)) {
+        // Keep existing selection; button remains available.
+      } else if (_project.selection.isEmpty) {
+        _project.selection.add(note);
+      } else {
+        // Add to selection so multiple notes can receive syllables in order.
+        _project.selection.add(note);
+      }
+      final count = _project.selection.length;
+      _status = count == 1
+          ? 'note selected · tap Lyric to add syllables'
+          : '$count notes selected · tap Lyric to add syllables';
       _statusError = false;
       _revision++;
     });
+    _ensureVisible();
   }
 
   void _handleAccessory(String action) {
@@ -3675,6 +4339,7 @@ class _AppShellState extends State<AppShell> {
   // ---------------------------------------------------------------- build
   @override
   Widget build(BuildContext context) {
+    _syncArrangeClipsFromProject();
     final insets = MediaQuery.viewInsetsOf(context);
     final safe = MediaQuery.paddingOf(context);
     return focus_mgr.FocusManagerScope(
@@ -3713,7 +4378,8 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _buildWorkspace() {
-    final mainView = _multiWindow && _isDockableView(_view) && _clipOpenTrack < 0
+    final mainView =
+        _multiWindow && _isDockableView(_view) && _clipOpenTrack < 0
         ? _buildMultiWindowWorkspace()
         : _buildSingleView(_view);
 
@@ -3842,6 +4508,182 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  Widget _selectionActionButton({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool enabled = true,
+  }) {
+    final color = enabled ? DawColors.text : DawColors.textFaint;
+    return Material(
+      key: key,
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: enabled ? onTap : null,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: lmmsBevelDecoration(
+            color: enabled
+                ? DawColors.surfaceHi
+                : DawColors.surfaceAlt.withValues(alpha: 0.7),
+            borderColor: enabled ? DawColors.border : DawColors.borderSoft,
+            radius: 6,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: enabled ? _accent.accent : color),
+              if (label.isNotEmpty) ...[
+                const SizedBox(width: 4),
+                Text(
+                  label,
+                  style: DawFonts.mono(
+                    size: 8,
+                    weight: FontWeight.w700,
+                    color: color,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _selectionActions() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _lyricSelectionButton(),
+        const SizedBox(width: 5),
+        _selectionActionButton(
+          key: const Key('selection-yank-button'),
+          icon: Icons.copy_rounded,
+          label: 'COPY',
+          onTap: _yankSelection,
+        ),
+        const SizedBox(width: 5),
+        _selectionActionButton(
+          key: const Key('selection-cut-button'),
+          icon: Icons.content_cut_rounded,
+          label: 'CUT',
+          onTap: _cutSelection,
+        ),
+        const SizedBox(width: 5),
+        _selectionActionButton(
+          key: const Key('selection-paste-button'),
+          icon: Icons.content_paste_rounded,
+          label: 'PASTE',
+          enabled: _yank.isNotEmpty,
+          onTap: () => _paste(before: false),
+        ),
+        const SizedBox(width: 5),
+        _selectionActionButton(
+          key: const Key('selection-delete-button'),
+          icon: Icons.delete_outline_rounded,
+          label: 'DEL',
+          onTap: _deleteSelection,
+        ),
+      ],
+    );
+  }
+
+  Widget _rollTrackChip() {
+    final index = _project.activeTrack;
+    final track = _project.track;
+    final label = 'T${index + 1} · ${track.name}';
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _selectionActionButton(
+          key: const Key('roll-track-prev'),
+          icon: Icons.chevron_left_rounded,
+          label: '',
+          enabled: _project.tracks.length > 1,
+          onTap: () => _shiftTrack(-1),
+        ),
+        const SizedBox(width: 4),
+        Container(
+          constraints: const BoxConstraints(maxWidth: 150),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          alignment: Alignment.center,
+          decoration: lmmsBevelDecoration(
+            color: DawColors.surfaceAlt.withValues(alpha: 0.92),
+            borderColor: _accent.accent,
+            radius: 6,
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: DawFonts.mono(
+              size: 9,
+              weight: FontWeight.w700,
+              color: _accent.accent,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        _selectionActionButton(
+          key: const Key('roll-track-next'),
+          icon: Icons.chevron_right_rounded,
+          label: '',
+          enabled: _project.tracks.length > 1,
+          onTap: () => _shiftTrack(1),
+        ),
+      ],
+    );
+  }
+
+  void _shiftTrack(int delta) {
+    if (_project.tracks.isEmpty) return;
+    final current = _project.activeTrack;
+    final next = (current + delta) % _project.tracks.length;
+    _syncArrangeTrackFromProject(next);
+    _selectTrack(next);
+  }
+
+  Widget _lyricSelectionButton() {
+    final count = _project.selection.length;
+    return Material(
+      key: const Key('lyric-selection-button'),
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: _openLyricNoteEditor,
+        child: Container(
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: lmmsBevelDecoration(
+            color: _accent.accent.withValues(alpha: 0.18),
+            borderColor: _accent.accent,
+            radius: 6,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lyrics_rounded, size: 14, color: _accent.accent),
+              const SizedBox(width: 5),
+              Text(
+                count == 1 ? 'LYRIC' : 'LYRIC ($count)',
+                style: DawFonts.mono(
+                  size: 9,
+                  weight: FontWeight.w700,
+                  color: _accent.accent,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   static const double _rollSliderThickness = 16.0;
 
   Widget _buildPianoRollView(ViewMode view) {
@@ -3877,6 +4719,9 @@ class _AppShellState extends State<AppShell> {
           showCmd: _showCmd,
           revision: _revision,
           boxAnchor: _boxAnchor,
+          amsaPcs: pcsFromField(_activeRaga?.amsas),
+          varjitaPcs: pcsFromField(_activeRaga?.varjita),
+          nyasaPcs: pcsFromField(_activeRaga?.nyasa),
         );
 
         final totalCols = math.max(1, _project.totalSteps);
@@ -3906,17 +4751,37 @@ class _AppShellState extends State<AppShell> {
                 child: Row(
                   children: [
                     Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        dragStartBehavior: DragStartBehavior.down,
-                        onTapUp: (d) => _onRollTapUp(d.localPosition),
-                        onLongPressStart: (d) => _onLongPressAt(d.localPosition),
-                        onPanStart: (d) => _onPanStartAt(d.localPosition),
-                        onPanUpdate: (d) => _onPanAt(d.localPosition),
-                        onPanEnd: (d) => _onPanEndAt(d.localPosition),
-                        child: SizedBox.expand(
-                          child: CustomPaint(painter: PianoRollPainter(scene)),
-                        ),
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              dragStartBehavior: DragStartBehavior.down,
+                              onTapUp: (d) => _onRollTapUp(d.localPosition),
+                              onLongPressStart: (d) =>
+                                  _onLongPressAt(d.localPosition),
+                              onPanStart: (d) => _onPanStartAt(d.localPosition),
+                              onPanUpdate: (d) => _onPanAt(d.localPosition),
+                              onPanEnd: (d) => _onPanEndAt(d.localPosition),
+                              child: SizedBox.expand(
+                                child: CustomPaint(
+                                  painter: PianoRollPainter(scene),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            bottom: 8,
+                            left: 8,
+                            child: _rollTrackChip(),
+                          ),
+                          if (_project.selection.isNotEmpty)
+                            Positioned(
+                              bottom: 8,
+                              right: 8,
+                              child: _selectionActions(),
+                            ),
+                        ],
                       ),
                     ),
                     SizedBox(
@@ -4018,7 +4883,6 @@ class _AppShellState extends State<AppShell> {
   Widget _buildSingleView(ViewMode view) {
     switch (view) {
       case ViewMode.roll:
-      case ViewMode.drumMachine:
         return _buildPianoRollView(view);
       case ViewMode.beatBassline:
         return BeatBasslineView(
@@ -4070,6 +4934,7 @@ class _AppShellState extends State<AppShell> {
           anchorStep: _arrangeAnchorStep,
           revision: _revision,
           onAddTrack: _addTrack,
+          onAddDrumTrack: _addDrumTrack,
           onTrackTap: _arrangeTapTrack,
           onTimelineTap: _arrangeTapTimeline,
           onClipTap: _arrangeTapClip,
@@ -4124,6 +4989,25 @@ class _AppShellState extends State<AppShell> {
             _revision++;
           }),
         );
+      case ViewMode.lyrics:
+        return LyricsView(
+          project: _project,
+          view: view,
+          focusManager: _focusManager,
+          accent: _accent,
+          controller: _lyricsController,
+          cursorStep: _pointer.col,
+          onPreview: _previewRagaNotes,
+          onInsert: _insertLyricsNotes,
+        );
+      case ViewMode.code:
+        return CodeView(
+          project: _project,
+          view: view,
+          focusManager: _focusManager,
+          accent: _accent,
+          onApplyNotes: _applyCodeNotes,
+        );
       case ViewMode.help:
         return _buildHelpView();
       case ViewMode.debug:
@@ -4168,7 +5052,9 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _updateTrackMixInts(int index, int volume, int pan) {
-    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    if (index < 0 ||
+        index >= _arrangeTracks.length && index >= _project.tracks.length)
+      return;
     setState(() {
       final t = _ensureProjectTrack(index);
       t.volume = volume.clamp(0, 127);
@@ -4179,7 +5065,9 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _renameTrack(int index, String name) {
-    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    if (index < 0 ||
+        index >= _arrangeTracks.length && index >= _project.tracks.length)
+      return;
     setState(() {
       _ensureProjectTrack(index).name = name;
       _syncArrangeTrackFromProject(index);
@@ -4218,10 +5106,7 @@ class _AppShellState extends State<AppShell> {
     if (_playing) _scheduleSequence();
   }
 
-  void _loadInstrumentFromSidebar(
-    GmInstrument inst, {
-    bool newTrack = false,
-  }) {
+  void _loadInstrumentFromSidebar(GmInstrument inst, {bool newTrack = false}) {
     if (newTrack) {
       _addTrack();
     }
@@ -4265,6 +5150,53 @@ class _AppShellState extends State<AppShell> {
       _audio.setTrackInstrument(track.channel, track.instrument);
     }
     return _project.tracks[index];
+  }
+
+  static const String _rollClipSource = 'roll';
+
+  void _syncArrangeClipsFromProject() {
+    final bar = math.max(1, _project.stepsPerBar);
+    for (var i = 0; i < _project.tracks.length; i++) {
+      while (_arrangeTracks.length <= i) _syncArrangeTrackFromProject(i);
+      final track = _project.tracks[i];
+      final arrange = _arrangeTracks[i];
+      final rollClips = arrange.clips
+          .where((c) => c.sourcePatternId == _rollClipSource)
+          .toList();
+      if (track.notes.isEmpty) {
+        arrange.clips.removeWhere((c) => c.sourcePatternId == _rollClipSource);
+        continue;
+      }
+      var first = track.notes.first.start;
+      var last = track.notes.first.end;
+      for (final note in track.notes) {
+        first = math.min(first, note.start);
+        last = math.max(last, note.end);
+      }
+      final start = (first ~/ bar) * bar;
+      final end = ((last + bar - 1) ~/ bar) * bar;
+      if (rollClips.isEmpty) {
+        arrange.clips.add(
+          ArrangementClip(
+            name: '${track.name} · roll',
+            trackIndex: i,
+            start: start,
+            length: end - start,
+            color: arrange.color,
+            sourcePatternId: _rollClipSource,
+          ),
+        );
+      } else {
+        rollClips.first
+          ..start = start
+          ..length = end - start
+          ..trackIndex = i
+          ..name = '${track.name} · roll';
+        for (final extra in rollClips.skip(1)) {
+          arrange.clips.remove(extra);
+        }
+      }
+    }
   }
 
   void _syncArrangeTrackFromProject(int index) {
@@ -4344,7 +5276,9 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _toggleTrackMute(int index) {
-    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    if (index < 0 ||
+        index >= _arrangeTracks.length && index >= _project.tracks.length)
+      return;
     setState(() {
       final track = _ensureProjectTrack(index);
       track.mute = !track.mute;
@@ -4356,7 +5290,9 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _toggleTrackSolo(int index) {
-    if (index < 0 || index >= _arrangeTracks.length && index >= _project.tracks.length) return;
+    if (index < 0 ||
+        index >= _arrangeTracks.length && index >= _project.tracks.length)
+      return;
     setState(() {
       final track = _ensureProjectTrack(index);
       track.solo = !track.solo;
@@ -4388,7 +5324,8 @@ class _AppShellState extends State<AppShell> {
                   'drag a selected note',
                   'move it (the rest of the selection follows)',
                 ),
-                ('long-press', 'delete the note under your finger'),
+                ('long-press a note', 'select it for lyrics'),
+                ('Lyric button', 'type words; syllables auto-fill selected notes'),
                 ('triple-tap a note', 'arm chord mode, then pick a quality'),
                 ('drag the gutter / ruler', 'scroll pitches / time'),
                 ('mouse wheel / trackpad', 'scroll the roll'),
@@ -4431,8 +5368,8 @@ class _AppShellState extends State<AppShell> {
                 ('i', 'DRAW / cycle note value on a selection'),
                 ('d', 'delete · on an empty cell: toggle ERASE'),
                 ('x / X', 'cut selection (or the note under the cursor)'),
-                ('y / P / V', 'yank · paste after · paste before'),
-                ('p', 'open the clip in the roll / return to arrange'),
+                ('COPY/CUT/PASTE', 'selection action buttons (visual)'),
+                ('o', 'open the clip in the roll / return to arrange'),
                 ('CTRL+a', 'select every note on the track'),
                 ('CTRL+d', 'delete the selected notes'),
                 ('Shift + 0–9', 'bar length · type 1.5, then Enter'),
@@ -4454,6 +5391,8 @@ class _AppShellState extends State<AppShell> {
               ], keyW),
               _helpSection('VIEWS', [
                 ('CTRL+1', 'roll'),
+                ('CTRL+0', 'lyrics + intonation'),
+                ('CTRL+E', 'code + music21 export'),
                 ('CTRL+3', 'arrangement'),
                 ('CTRL+4', 'mixer'),
                 ('CTRL+5', 'instrument browser'),
@@ -4461,6 +5400,184 @@ class _AppShellState extends State<AppShell> {
                 ('CTRL+7', 'help (this screen)'),
                 ('CTRL+8', 'debug console (logs + errors)'),
                 ('TAB / the tab bar', 'cycle views'),
+                (
+                  'SCALE button',
+                  'Ableton-style scale mode: hide chromatic rows, one row per '
+                      'scale step (same as :scale keys on/off)',
+                ),
+              ], keyW),
+              _helpSection('CODE + MUSIC21', [
+                ('CTRL+E / :code', 'open the generated music21 export tab'),
+                (
+                  'ACTIVE / ALL',
+                  'export the active track or every track in the project',
+                ),
+                ('COPY', 'copy valid Python music21 code to the clipboard'),
+              ], keyW),
+              _helpSection('LYRICS + INTONATION', [
+                (
+                  'CTRL+0',
+                  'open the Lyrics tab: one line is one intonational phrase',
+                ),
+                (
+                  'classification',
+                  'sentence function · contour · speech act · emotion · focus · '
+                      'information · discourse · politeness · delivery · ToBI · '
+                      'phonology',
+                ),
+                (
+                  'NATURAL / MUSICAL',
+                  'narrow speech-like contours or wider sung contours; both '
+                      'follow lexical and nuclear stress',
+                ),
+                (
+                  'PREVIEW / INSERT',
+                  'audition the generated melody or place it at the roll cursor',
+                ),
+                (
+                  'dictionary',
+                  'built-in English stress lexicon, syllable rules and key/scale '
+                      'mapping; no network NLP required',
+                ),
+              ], keyW),
+              _helpSection('HINDUSTHANI · TALAS', [
+                (
+                  ':tala',
+                  'report the active cycle · :tala <name> sets it · '
+                      ':tala none clears',
+                ),
+                (
+                  '15 cycles',
+                  'Kaharba Dadra Thumri · Teebra Rupakda Soola · Addha '
+                      'Jhamptala Ektala Deepchandi Tritala · Chautala Dhamar '
+                      'Soola Doubled Purna Chautala',
+                ),
+                (
+                  ':theka [tala] [n]',
+                  'Theka on a drum track: one stroke per Pada (bar of the '
+                      'cycle). Sam = KICK 36, Tali = SNARE 38, Khali = HAT 42. '
+                      'n repeats whole cycles.',
+                ),
+                (
+                  ':accent [tala]',
+                  're-velocity the selection (or whole track) from the cycle '
+                      'grid: Sam loudest, Tali strong, Khali soft',
+                ),
+                (
+                  'accent rule',
+                  'A: Sam/Khali · B+C: Sam/Khali/Tali · D (6 Padas): Tali on '
+                      'the 3rd, 4th and 6th',
+                ),
+              ], keyW),
+              _helpSection('HINDUSTHANI · STYLES', [
+                (
+                  ':alapa [bars]',
+                  'slow, unmeasured Sarala Riti (free of Talas); arch contour '
+                      'with sustained notes and rests',
+                ),
+                (
+                  ':dhrupad [tala] [n]',
+                  'grave six-Pada Udatta Riti, one long note per Pada '
+                      '(default Chautala)',
+                ),
+                (
+                  ':kheyal [tala] [n]',
+                  'free four-Pada Mukta Riti with stepwise runs '
+                      '(default Tritala)',
+                ),
+                (
+                  ':tarana [tala] [n]',
+                  'fast repeated-figure Tarana phrasing, one note per step',
+                ),
+                (
+                  ':tappa [bars]',
+                  'florid two-octave Lalita Riti runs bouncing up and down',
+                ),
+                (
+                  ':thumri [tala] [n]',
+                  'light two-Pada Lalita Riti melody with Svaravarta turns '
+                      '(default Dadra)',
+                ),
+                (
+                  'key + scale',
+                  'all generators use the project key and scale; the seven modes '
+                      'map to Ionian/Major through Locrian. Pick a mode, then a '
+                      'raga from that mode to inspect its Lakshana and tint '
+                      'Amsa, Nyasa and Varjita rows',
+                ),
+              ], keyW),
+              _helpSection('HINDUSTHANI · RAGAS', [
+                (
+                  ':raga',
+                  'open the Raga Guide: mode I–VII or SEC/CHROM → Sa → raga',
+                ),
+                (
+                  ':raga <name|number>',
+                  'select a raga directly and tint its Amsa (accent), Nyasa '
+                      'and Varjita rows in the roll',
+                ),
+                (':raga off', 'clear the raga tint and the scale label'),
+                (
+                  'guide',
+                  'Amsas, Varjita, Nyasa, Apanyasa, Vadi, Apavadi, time, '
+                      'Lakshana, note tables and every Tana; PREVIEW auditions, '
+                      'INSERT places it at the cursor',
+                ),
+                (
+                  'phrase notation',
+                  '( ) optional · [ ] customary/touch · ¹/₁ octave · ♯/♭ '
+                      'semitone · +/− microtone',
+                ),
+                (
+                  'Sargam keys',
+                  'every melodic key shows Western + Sa Re Ga Ma Pa Dha Ni + '
+                      'scale degree 1–7 (relative to the project root)',
+                ),
+                (
+                  'Western mix',
+                  'rows read Sargam + number + interval (Sa 1 P1, Ga 3 M3, '
+                      'Pa 5 P5) for Amsas, Nyasa and phrase notes; book modes '
+                      'I–VII are not church modes',
+                ),
+                (
+                  'source',
+                  '66 transcribed ragas (16–19 are absent from the book scan); '
+                      'an OCR warning marks uncertain entries',
+                ),
+              ], keyW),
+              _helpSection('HINDUSTHANI · ORNAMENTS', [
+                (
+                  ':turn / :svaravarta',
+                  'the Svaravarta turn on S, G, M or N (e.g. S R Ni S); add '
+                      'inv to invert, up to approach from above',
+                ),
+                (
+                  ':meed',
+                  'slow chromatic glide up into the note (European portamento)',
+                ),
+                (':gamak', 'abrupt leap onto the note with a vehement accent'),
+                (
+                  ':ash',
+                  'a run of scale notes arriving on the note (European slide)',
+                ),
+                (
+                  ':gitkari',
+                  'an Ash sung two notes to a beat, first of each pair stressed',
+                ),
+                (
+                  ':bhushika',
+                  'a grace note a scale-step above (or below) the note',
+                ),
+                (
+                  'target',
+                  'decorates the selection, or the note under the cursor; each '
+                      'original note is replaced and the new notes are selected',
+                ),
+                (
+                  'up / down',
+                  'append up (or above) to approach from above; default is '
+                      'below the note',
+                ),
               ], keyW),
               _helpSection('TRANSPORT + COMMANDS', [
                 (
@@ -4493,7 +5610,10 @@ class _AppShellState extends State<AppShell> {
                 ),
                 (':w [name]', 'save to app storage · tap the project name too'),
                 (':e [name]', 'open a saved project · no name: picker'),
-                (':export midi|wav [name]', 'export song as MIDI (.mid) or WAV (.wav)'),
+                (
+                  ':export midi|wav [name]',
+                  'export song as MIDI (.mid) or WAV (.wav)',
+                ),
                 (':ls', 'list saved projects'),
                 (':storage', 'show the projects folder'),
                 (':view roll / :help', 'switch view'),
@@ -4554,7 +5674,9 @@ class _AppShellState extends State<AppShell> {
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: const BoxDecoration(
         color: DawColors.surfaceAlt,
-        border: Border(bottom: BorderSide(color: DawColors.borderDark, width: 1.5)),
+        border: Border(
+          bottom: BorderSide(color: DawColors.borderDark, width: 1.5),
+        ),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -4562,6 +5684,8 @@ class _AppShellState extends State<AppShell> {
           final showLcd = w >= 520;
           final showMasterKnob = w >= 660;
           final showScope = w >= 820;
+          final showBrand = w >= 420;
+          final showBpmLabel = w >= 460;
 
           return Row(
             children: [
@@ -4581,13 +5705,14 @@ class _AppShellState extends State<AppShell> {
                 ),
               ),
               const SizedBox(width: 6),
-              Text(
-                w < 460 ? 'LMMS' : 'LMMS·VIM',
-                style: DawFonts.display(size: 12, spacing: 1.8),
-              ),
+              if (showBrand)
+                Text(
+                  w < 460 ? 'LMMS' : 'LMMS·VIM',
+                  style: DawFonts.display(size: 12, spacing: 1.8),
+                ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 3,
+                flex: 2,
                 child: Row(
                   children: [
                     Flexible(
@@ -4622,22 +5747,31 @@ class _AppShellState extends State<AppShell> {
               ),
               const SizedBox(width: 6),
               Flexible(
-                flex: 2,
+                flex: 4,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: _scaleChip(),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(flex: 2, child: _scaleModeChip()),
+                      const SizedBox(width: 4),
+                      Flexible(flex: 3, child: _scaleChip()),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
               if (showLcd)
                 LmmsLcdDisplay(
                   bpm: _project.bpm,
-                  bar: _playing ? playBar : (_pointer.col ~/ _project.stepsPerBar + 1),
+                  bar: _playing
+                      ? playBar
+                      : (_pointer.col ~/ _project.stepsPerBar + 1),
                   beat: _playing
                       ? playBeat
                       : ((_pointer.col % _project.stepsPerBar) ~/
-                              _project.stepsPerBeat +
-                          1),
+                                _project.stepsPerBeat +
+                            1),
                   accent: _accent.accent,
                   onBpmChanged: (next) {
                     setState(() {
@@ -4651,7 +5785,7 @@ class _AppShellState extends State<AppShell> {
                 )
               else
                 Text(
-                  '${_project.bpm} BPM',
+                  showBpmLabel ? '${_project.bpm} BPM' : '${_project.bpm}',
                   style: DawFonts.mono(size: 10.5, color: _accent.accent),
                 ),
               if (showMasterKnob) ...[
@@ -4702,7 +5836,9 @@ class _AppShellState extends State<AppShell> {
         height: 28,
         alignment: Alignment.center,
         decoration: lmmsBevelDecoration(
-          color: active ? _accent.accent.withValues(alpha: 0.22) : DawColors.surface,
+          color: active
+              ? _accent.accent.withValues(alpha: 0.22)
+              : DawColors.surface,
           borderColor: active ? _accent.accent : DawColors.border,
           radius: 4,
         ),
@@ -4715,70 +5851,134 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// Tap target for the loaded GM program: opens the instrument picker so a
-  /// touch user can change sound without the command line or the browser.
-  Widget _scaleChip() {
-    final scaleMode = _scaleKeysActive;
+  /// Toolbar toggle for Ableton-style scale-only rows.
+  Widget _scaleModeChip() {
+    final active = _scaleKeysActive;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 78;
-        return GestureDetector(
-          key: const Key('scale-chip'),
-          onTap: _openScalePicker,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 180),
+        final compact = constraints.maxWidth < 62;
+        return Tooltip(
+          message: 'Scale mode — hide chromatic rows',
+          child: GestureDetector(
+            key: const Key('scale-mode-chip'),
+            onTap: _toggleScaleMode,
             child: Container(
               padding: EdgeInsets.symmetric(
-                horizontal: compact ? 3 : 8,
-                vertical: compact ? 3 : 4,
+                horizontal: compact ? 4 : 7,
+                vertical: 4,
               ),
               decoration: BoxDecoration(
-                color: DawColors.surfaceAlt,
+                color: active
+                    ? _accent.accent.withValues(alpha: 0.18)
+                    : DawColors.surfaceAlt,
                 borderRadius: BorderRadius.circular(6),
                 border: Border.all(
-                  color: scaleMode ? _accent.accent : DawColors.border,
+                  color: active ? _accent.accent : DawColors.border,
                 ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(
-                    child: Text(
-                      compact
-                          ? theory.noteNames[_project.scaleRoot]
-                          : '${theory.noteNames[_project.scaleRoot]} '
-                                '${_project.scaleName}',
-                      overflow: TextOverflow.ellipsis,
-                      maxLines: 1,
-                      style: DawFonts.mono(size: 10, color: DawColors.text),
-                    ),
+                  Icon(
+                    active ? Icons.grid_on : Icons.grid_4x4,
+                    size: 12,
+                    color: active ? _accent.accent : DawColors.textDim,
                   ),
-                  if (scaleMode && !compact) ...[
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _accent.accent.withValues(alpha: 0.18),
-                        borderRadius: BorderRadius.circular(3),
-                      ),
+                  if (!compact) ...[
+                    const SizedBox(width: 4),
+                    Flexible(
                       child: Text(
                         'SCALE',
-                        style: DawFonts.mono(size: 7.5, color: _accent.accent),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: DawFonts.mono(
+                          size: 10,
+                          color: active ? _accent.accent : DawColors.text,
+                        ),
                       ),
-                    ),
-                  ],
-                  if (!compact) ...[
-                    const SizedBox(width: 2),
-                    const Icon(
-                      Icons.arrow_drop_down,
-                      size: 16,
-                      color: DawColors.textFaint,
                     ),
                   ],
                 ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// Tap target for the loaded GM program: opens the instrument picker so a
+  /// touch user can change sound without the command line or the browser.
+  Widget _scaleChip() {
+    final scaleMode = _scaleKeysActive;
+    final raga = _activeRaga;
+    final scaleLabel = raga?.name ?? _project.scaleName;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 60;
+        return Tooltip(
+          message: 'Key / scale',
+          child: GestureDetector(
+            key: const Key('scale-chip'),
+            onTap: _openScalePicker,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 180),
+              child: Container(
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 3 : 8,
+                  vertical: compact ? 3 : 4,
+                ),
+                decoration: BoxDecoration(
+                  color: DawColors.surfaceAlt,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: scaleMode ? _accent.accent : DawColors.border,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        compact
+                            ? theory.noteNames[_project.scaleRoot]
+                            : '${theory.noteNames[_project.scaleRoot]} '
+                                  '$scaleLabel',
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
+                        style: DawFonts.mono(size: 10, color: DawColors.text),
+                      ),
+                    ),
+                    if (scaleMode && !compact) ...[
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _accent.accent.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: Text(
+                          'SCALE',
+                          style: DawFonts.mono(
+                            size: 7.5,
+                            color: _accent.accent,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (!compact) ...[
+                      const SizedBox(width: 2),
+                      const Icon(
+                        Icons.arrow_drop_down,
+                        size: 16,
+                        color: DawColors.textFaint,
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -4835,6 +6035,8 @@ class _AppShellState extends State<AppShell> {
       },
     );
   }
+
+
 
   // -------------------------------------------------------------- tab bar
   Widget _buildTabs() {
@@ -4913,7 +6115,9 @@ class _AppShellState extends State<AppShell> {
         height: 28,
         padding: EdgeInsets.symmetric(horizontal: label != null ? 8 : 6),
         decoration: lmmsBevelDecoration(
-          color: active ? _accent.accent.withValues(alpha: 0.18) : DawColors.surfaceAlt,
+          color: active
+              ? _accent.accent.withValues(alpha: 0.18)
+              : DawColors.surfaceAlt,
           borderColor: active ? _accent.accent : DawColors.border,
           radius: 4,
         ),
@@ -4972,7 +6176,9 @@ class _AppShellState extends State<AppShell> {
           recessed: active,
           borderColor: active
               ? _accent.accent
-              : (docked ? _accent.accent.withValues(alpha: 0.4) : DawColors.border),
+              : (docked
+                    ? _accent.accent.withValues(alpha: 0.4)
+                    : DawColors.border),
           radius: 4,
         ),
         child: Row(
@@ -4984,7 +6190,9 @@ class _AppShellState extends State<AppShell> {
                 height: 5,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: active ? _accent.accent : _accent.accent.withValues(alpha: 0.6),
+                  color: active
+                      ? _accent.accent
+                      : _accent.accent.withValues(alpha: 0.6),
                 ),
               ),
               const SizedBox(width: 5),
@@ -5106,7 +6314,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   String get _defaultStatus =>
-      'h j k l move · i draw · d erase · x cut · v paste · : command';
+      'h j k l move · i draw · d erase · o arrange · : command';
 
   Widget _modeBadge() {
     final active = _pointer.mode != InputMode.normal;

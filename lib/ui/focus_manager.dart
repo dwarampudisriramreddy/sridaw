@@ -19,6 +19,8 @@ class FocusManager {
     ViewMode.mixer: [],
     ViewMode.sample: [],
     ViewMode.automation: [],
+    ViewMode.lyrics: [],
+    ViewMode.code: [],
     ViewMode.help: [],
   };
 
@@ -71,7 +73,8 @@ class FocusManager {
   void focusPrevious() {
     _ensureIndex();
     if (currentViewNodes.isEmpty) return;
-    _currentIndex = (_currentIndex - 1 + currentViewNodes.length) % currentViewNodes.length;
+    _currentIndex =
+        (_currentIndex - 1 + currentViewNodes.length) % currentViewNodes.length;
     currentViewNodes[_currentIndex].requestFocus();
   }
 

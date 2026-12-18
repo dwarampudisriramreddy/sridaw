@@ -18,12 +18,13 @@ extension InputModeLabel on InputMode {
 
 enum ViewMode {
   roll,
-  drumMachine,
   beatBassline,
   arrangement,
   mixer,
   sample,
   automation,
+  lyrics,
+  code,
   help,
   debug,
 }
@@ -31,12 +32,13 @@ enum ViewMode {
 extension ViewModeLabel on ViewMode {
   String get label => switch (this) {
     ViewMode.roll => 'ROLL',
-    ViewMode.drumMachine => 'B+B',
     ViewMode.beatBassline => 'B+B',
     ViewMode.arrangement => 'ARRANGE',
     ViewMode.mixer => 'MIXER',
     ViewMode.sample => 'SAMPLE',
     ViewMode.automation => 'AUTO',
+    ViewMode.lyrics => 'LYRICS',
+    ViewMode.code => 'CODE',
     ViewMode.help => 'HELP',
     ViewMode.debug => 'DEBUG',
   };

@@ -60,7 +60,16 @@ project key. The picker applies root and scale immediately. Turn on **SCALE
 KEYS ONLY** there (or run `:scale keys on`) to replace the chromatic keyboard
 with one row per scale step: out-of-key rows disappear, `j`/`k` move by scale
 degree, and new notes land on the scale. `:scale keys off` restores every
-semitone. `:scale on|off` controls the in-key row highlight instead.
+semitone. `:scale on|off` controls the in-key row highlight instead. Tap the
+**SCALE** button in the toolbar (or run `:scale keys on|off`) for Ableton-style
+scale mode: chromatic rows are hidden, so one row is one scale step and
+`j`/`k` move by degree.
+
+Every melodic piano key shows three compact labels: the Western pitch name,
+the Hindusthani **Sargam** syllable (`Sa Re Ga Ma Pa Dha Ni`, with `♭`/`♯`
+for komal/tivra), and the scale degree (`1`…`7`, with `b`/`#` on chromatic
+rows). Sargam and degree are relative to the project root, so changing the key
+renames the same rows without moving them.
 
 ## CTRL grab / box select
 
@@ -74,8 +83,9 @@ Tap `Ctrl` then `a` to select every note. The tap also starts a grab (or a box
 on an empty cell), but `a` takes over and selects the whole track. Hold `Ctrl`
 on the extra-keys row to arm a sticky CTRL for the next soft-key character:
 `Ctrl` `a` selects every note, `Ctrl` `d` deletes the selection, `Ctrl` `z`
-undoes, `Ctrl` `r` or `Ctrl` `y` redoes, and `Ctrl` `1`–`8` switches views. On
-a hardware keyboard the regular `Ctrl` chord works directly.
+undoes, `Ctrl` `r` or `Ctrl` `y` redoes, `Ctrl` `0` opens the Lyrics tab,
+`Ctrl` `E` opens the music21 Code tab, and `Ctrl` `1`–`9` switch the other
+views. On a hardware keyboard the regular `Ctrl` chord works directly.
 2. **On an empty cell**: tap `Ctrl` to start a rectangle **box select** anchored
    under the cursor — the status bar reads `box select`. Move with `h j k l` to
    grow the box; every note the box covers is highlighted live.
@@ -188,6 +198,62 @@ For example:
 Positions are still stored on the project's step grid, so triplet patterns are
 approximated to the nearest step.
 
+## Code + music21
+
+The **Code** tab (`Ctrl+E`, the `CODE` tab, or `:code`) renders the piano roll
+as valid Python [music21](https://web.mit.edu/music21/) code. It exports the
+active track by default; switch to `ALL` to include every project track.
+
+Each track becomes a `stream.Part` with its General MIDI instrument, tempo,
+time signature and project key. Notes are emitted as `add_note(part, offset,
+pitch, quarterLength, velocity)` calls, where offsets and durations are in
+quarter lengths derived from the project grid. `COPY` puts the generated
+script on the clipboard:
+
+```python
+from music21 import instrument, key, meter, note, stream, tempo
+
+score = stream.Score()
+
+def add_note(part, offset, name, quarter_length, velocity=100):
+    n = note.Note(name, quarterLength=quarter_length)
+    n.volume.velocity = max(1, min(127, velocity))
+    part.insert(offset, n)
+    return n
+```
+
+The script is editable. Edits are parsed back onto the piano roll as you type:
+`add_note(part, offset, pitch, quarterLength, velocity)` calls update the
+matching track, and deleting every call for a track clears that track. Invalid
+Python or note arguments are reported in the red error strip and leave the roll
+unchanged. `SYNC` regenerates the text from the current roll, and `COPY` puts
+the script on the clipboard. Run the copied script with Python and music21
+installed to open the score or write MIDI
+(`score.write('midi', fp='sridaw.mid')`).
+
+## Lyrics + intonation
+
+The **Lyrics** tab (`Ctrl+0`, the `LYRICS` tab, or `:lyrics`) turns text into a
+prosody-aware melody. One line is one intonational phrase. The analyser
+classifies each line by:
+
+- pitch contour: falling, rising, fall-rise, rise-fall, level, high/low level,
+  step-down/up, circumflex, wave, suspended
+- sentence function: declarative, yes/no question, wh-question, tag question,
+  imperative, exclamation, vocative, fragment
+- conversational intention, emotion, information structure, discourse role,
+  politeness, delivery and phonological features
+- approximate ToBI tones and boundary markers
+
+`NATURAL` keeps a narrow speech-like range; `MUSICAL` widens the contour and
+follows lexical/nuclear stress more strongly. Both modes use the project key
+and scale. `PREVIEW` auditions the line; `INSERT` places the generated notes at
+the roll cursor. Text analysis is accent-neutral, so regional labels are shown
+as not inferred unless audio evidence is added later.
+
+The built-in English stress lexicon and syllable rules need no network or NLP
+service. The lyric text stays in the app while you switch tabs.
+
 ## Transport
 
 | Keys | Action |
@@ -222,10 +288,11 @@ first.
 
 ## Views
 
-`Ctrl` + `1`, `3`…`8` switches views: `1` Roll, `3` Arrangement, `4` Mixer,
-`5` Instrument browser, `6` Automation, `7` Help, `8` Debug. The tab bar at the
-top does the same; the palette button cycles the accent theme. There is no
-separate drum tab — drums are edited in the roll.
+`Ctrl` + `0`, `1`…`9` switches views: `0` Lyrics, `1` Roll, `3` Arrangement,
+`4` Mixer, `5` Instrument browser, `6` Automation, `7` Help,
+`8` Debug, `9` Beat+Bassline. `Ctrl+E` opens the music21 Code tab. The tab bar
+at the top does the same; the palette button cycles the accent theme. Drum
+tracks are edited in the roll via `:drum on`.
 
 The Debug tab is an in-app console. It collects `debugPrint` output, Flutter
 errors, uncaught async errors, and raw keyboard/IME events, newest first. Use
@@ -251,11 +318,95 @@ Dance, and so on.
 Keyboard: `j`/`k` walk between drum rows, `i` toggles a hit under the cursor,
 `d` removes it, `h`/`l` move in time.
 
+## Hindusthani theory
+
+The Paluskar/Kudalkar notation and the Riti/Alankara tables in *The Melodic
+Types of Hindusthani Music* (Nagendra Bose) drive a set of command-line
+generators. They use the project's current key and scale (see
+[Key & scale](#key--scale)); the twenty `Primary`, `Secondary` and `Chromatic`
+scales in the picker are the book's Sa-Pa-tonic scales, mapped to their nearest
+12-tone degrees.
+
+### Talas (cycles)
+
+| Command | Action |
+| --- | --- |
+| `:tala` | report the active cycle and its Pada layout |
+| `:tala <name>` | set the active cycle, e.g. `:tala teebra`, `:tala soola doubled` |
+| `:tala none` | clear it (generators fall back to Tritala / Dadra) |
+| `:theka [tala] [cycles]` | place the Theka: one stroke per Pada, from the cursor, on a drum track |
+| `:accent [tala]` | re-velocity the selection (or whole track) from the cycle: Sam loudest, Tali strong, Khali soft |
+
+A cycle is a list of Padas (bars) of 2–4 Matras. The Theka maps the three
+accent strengths to GM voices: **Sam = KICK** (36), **Tali = SNARE** (38),
+**Khali = closed hat** (42). Cycles and their aliases:
+
+| Group | Talas |
+| --- | --- |
+| A (2 Padas) | Kaharba, Dadra, Thumri |
+| B (3 Padas) | Teebra, Rupakda, Soola |
+| C (4 Padas) | Addha, Jhamptala, Ektala, Deepchandi, Tritala |
+| D (6 Padas) | Chautala, Dhamar, Soola Doubled, Purna Chautala |
+
+### Styles and ornaments
+
+| Command | Action |
+| --- | --- |
+| `:alapa [bars]` | slow, unmeasured Sarala Riti |
+| `:dhrupad [tala] [cycles]` | grave six-Pada Udatta Riti |
+| `:kheyal [tala] [cycles]` | free, moving four-Pada Mukta Riti |
+| `:tarana [tala] [cycles]` | fast repeated-figure Tarana phrasing |
+| `:tappa [bars]` | florid two-octave Lalita Riti runs |
+| `:thumri [tala] [cycles]` | light two-Pada melody with Svaravarta turns |
+| `:meed` / `:gamak` / `:ash` / `:gitkari` / `:bhushika` | decorate the selection or cursor note (Meed = glide, Gamak = leap + accent, Ash = scale run, Gitkari = stressed-pair run, Bhushika = grace note) |
+| `:turn` / `:svaravarta` | the Svaravarta turn (S, G, M, N); add `inv` to invert, `up` to approach from above |
+
+Each ornament replaces the decorated note with its expansion and selects the
+new notes, so `:meed` then `:gamak` stacks naturally. The `Alankara` names are
+the book's own; the parentheticals are the nearest European equivalents.
+
+### Ragas
+
+Tap **KEY & SCALE** in the toolbar (or run `:scale`) to pick a key and one of
+the seven modes. Each mode doubles as its Western scale — `I / Ionian` =
+Major, `II / Dorian`, `III / Phrygian`, `IV / Lydian`, `V / Mixolydian`,
+`VI / Aeolian` = Natural Minor, `VII / Locrian`. Selecting a mode sets the
+project scale and lists the ragas assigned to that mode; selecting a raga shows
+its Amsas, Varjita, Nyasa, Apanyasa, Vadi, Apa-Vadi, time, Lakshana and phrases,
+and tints its rows in the roll. Run `:raga` for the full Raga Guide, organised
+**mode → Sa → raga**:
+
+- seven primary mode chips (I–VII), plus **SEC/CHROM** for the secondary and
+  chromatic scales;
+- the **Sa** selector transposes phrase previews and inserts without changing
+  the project key;
+- every entry shows Amsas, Varjita, Nyasa, Apanyasa, Vadi, Apavadi, time and
+  Cadence-Norm, the Lakshana notes and the notation tables;
+- **PREVIEW** auditions the phrase; **INSERT** writes it at the roll cursor as
+  notes (Undo restores the previous take).
+
+Selecting a raga tints its Amsa rows (accent), Nyasa rows, and marks Varjita
+(excluded) degrees in the roll. The scale picker groups all 66 ragas by mode;
+`:raga <name|number>` selects directly and `:raga off` clears the tint. The
+guide loads all 66 transcribed ragas; the
+source omits 16–19, and entries garbled by OCR carry a warning. Phrase notation:
+`( )` optional alternatives, `[ ]` customary/touch notes, `¹`/`₁` octave up/down,
+`♯`/`♭` semitones, `+`/`−` quarter-tone colour. Bracket notes are omitted by
+default; the guide has a toggle to include them.
+
+The guide also mixes in the Western interval names from Sa (`P1 m2 M2 m3 M3
+P4 TT P5 m6 M6 m7 M7`) and breaks the Amsas, Nyasa and phrase pitch classes into
+`Sargam + number + interval` rows (`Sa 1 P1`, `Ga 3 M3`, `Pa 5 P5`), so Sa–Ga
+reads as a third and Sa–Pa as a fifth. The book's Mode I–VII are its own
+melodic-type labels, **not** the eight church modes (where I is Dorian); the
+interval names are a reference, not an equivalence.
+
 ## Projects
 
 Projects are stored inside the app's private internal storage under
 `sridaw/projects` (`getApplicationDocumentsDirectory()`), so they survive
-app restarts and remain editable. Tap the project name in the toolbar to open
+app restarts and remain editable. The current project is also autosaved there
+when the app is paused or detached. Tap the project name in the toolbar to open
 the picker: type a name and press **SAVE**, or tap a saved project to open it
 in the roll. The command-line equivalents are `:w [name]`, `:e [name]`,
 `:ls`, and `:storage`.
@@ -283,6 +434,10 @@ Press `:` and type a command, then `Enter`:
 | `:scale on\|off` | show/hide the in-key row highlight |
 | `:chord <type>` | harmonise the selection / cursor note |
 | `:strum <progression> [flags] <pattern>` | create strummed chords, e.g. `:strum i v iv up=3 grid=8 d-uu-u` |
+| `:tala <name>` / `:theka` / `:accent` | pick a cycle, place its Theka, or accent notes (see [Hindusthani theory](#hindusthani-theory)) |
+| `:alapa`/`:dhrupad`/`:kheyal`/`:tarana`/`:tappa`/`:thumri` | style generators built on the current key and scale |
+| `:turn`/`:meed`/`:gamak`/`:ash`/`:gitkari`/`:bhushika` | ornament the selection or cursor note |
+| `:raga [name\|number\|off]` | open the Raga Guide, or select/clear a raga for the roll highlights |
 | `:view <name>` | switch view (`roll`, `arrangement`, `mixer`, `sample`, `automation`, `help`, `debug`) |
 | `:help` | show this reference in-app |
 | `:ctrl+1.1-E4,1.2-C4` | select the rectangle between two `bar.beat-note` corners and grab it (no spaces, comma between corners) |
