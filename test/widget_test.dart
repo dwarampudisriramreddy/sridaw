@@ -360,6 +360,7 @@ void main() {
     'y': LogicalKeyboardKey.keyY,
     'z': LogicalKeyboardKey.keyZ,
     '-': LogicalKeyboardKey.minus,
+    '_': LogicalKeyboardKey.minus,
     ',': LogicalKeyboardKey.comma,
     '.': LogicalKeyboardKey.period,
     '=': LogicalKeyboardKey.equal,
@@ -432,6 +433,9 @@ void main() {
     await tester.pumpWidget(const VimDawApp());
     await tester.pump();
     await goToArrangement(tester);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.keyI, character: 'i');
+    await tester.pump();
 
     final tracks = tester
         .widget<ArrangementView>(find.byType(ArrangementView))
@@ -1476,60 +1480,61 @@ void main() {
     expect(note.pitch, 60);
   });
 
-  testWidgets('roll touch: double-tap adds/selects, long-press selects for lyrics', (
-    tester,
-  ) async {
-    await tester.pumpWidget(const VimDawApp());
-    await tester.pump();
+  testWidgets(
+    'roll touch: double-tap adds/selects, long-press selects for lyrics',
+    (tester) async {
+      await tester.pumpWidget(const VimDawApp());
+      await tester.pump();
 
-    final rollFinder = find.byWidgetPredicate(
-      (w) => w is CustomPaint && w.painter is PianoRollPainter,
-    );
-    PianoRollPainter painter() =>
-        tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
+      final rollFinder = find.byWidgetPredicate(
+        (w) => w is CustomPaint && w.painter is PianoRollPainter,
+      );
+      PianoRollPainter painter() =>
+          tester.widget<CustomPaint>(rollFinder).painter! as PianoRollPainter;
 
-    final origin = tester.getTopLeft(rollFinder);
-    final l = painter().scene.layout;
-    Offset cell(int pitch, int col) =>
-        origin +
-        Offset(
-          l.xForCol(col) + RollLayout.cellW / 2,
-          l.yForPitch(pitch) + RollLayout.cellH / 2,
-        );
+      final origin = tester.getTopLeft(rollFinder);
+      final l = painter().scene.layout;
+      Offset cell(int pitch, int col) =>
+          origin +
+          Offset(
+            l.xForCol(col) + RollLayout.cellW / 2,
+            l.yForPitch(pitch) + RollLayout.cellH / 2,
+          );
 
-    Future<void> doubleTap(Offset p) async {
-      final first = await tester.startGesture(p);
-      await first.up();
-      await tester.pump(const Duration(milliseconds: 40));
-      final second = await tester.startGesture(p);
-      await second.up();
-      // Let the triple-tap window expire so the next tap starts fresh.
-      await tester.pump(const Duration(milliseconds: 450));
-    }
+      Future<void> doubleTap(Offset p) async {
+        final first = await tester.startGesture(p);
+        await first.up();
+        await tester.pump(const Duration(milliseconds: 40));
+        final second = await tester.startGesture(p);
+        await second.up();
+        // Let the triple-tap window expire so the next tap starts fresh.
+        await tester.pump(const Duration(milliseconds: 450));
+      }
 
-    // Double-tap an empty cell creates a note.
-    await doubleTap(cell(61, 0));
-    final added = painter().scene.project.noteAt(61, 0);
-    expect(added, isNotNull);
+      // Double-tap an empty cell creates a note.
+      await doubleTap(cell(61, 0));
+      final added = painter().scene.project.noteAt(61, 0);
+      expect(added, isNotNull);
 
-    // Double-tap the note selects it.
-    await doubleTap(cell(61, 0));
-    expect(painter().scene.project.selection, contains(added));
+      // Double-tap the note selects it.
+      await doubleTap(cell(61, 0));
+      expect(painter().scene.project.selection, contains(added));
 
-    // A normal tap on empty space clears the selection.
-    await tester.tapAt(cell(61, 3));
-    await tester.pump();
-    expect(painter().scene.project.selection, isEmpty);
+      // A normal tap on empty space clears the selection.
+      await tester.tapAt(cell(61, 3));
+      await tester.pump();
+      expect(painter().scene.project.selection, isEmpty);
 
-    // Long-press selects the note and shows the lyric action.
-    final press = await tester.startGesture(cell(61, 0));
-    await tester.pump(const Duration(milliseconds: 700));
-    await press.up();
-    await tester.pump();
-    expect(painter().scene.project.noteAt(61, 0), isNotNull);
-    expect(painter().scene.project.selection, contains(added));
-    expect(find.byKey(const Key('lyric-selection-button')), findsOneWidget);
-  });
+      // Long-press selects the note and shows the lyric action.
+      final press = await tester.startGesture(cell(61, 0));
+      await tester.pump(const Duration(milliseconds: 700));
+      await press.up();
+      await tester.pump();
+      expect(painter().scene.project.noteAt(61, 0), isNotNull);
+      expect(painter().scene.project.selection, contains(added));
+      expect(find.byKey(const Key('lyric-selection-button')), findsOneWidget);
+    },
+  );
 
   testWidgets('selected notes show COPY CUT PASTE DEL actions', (tester) async {
     await tester.pumpWidget(const VimDawApp());
@@ -1569,7 +1574,6 @@ void main() {
     expect(painter().scene.project.selection, isEmpty);
     expect(painter().scene.project.noteAt(61, 0), isNull);
   });
-
 
   testWidgets('roll touch: a double-tap-selected note can be dragged', (
     tester,
@@ -1708,6 +1712,17 @@ void main() {
   ) async {
     await tester.pumpWidget(const VimDawApp());
     await tester.pump();
+
+    final seedFinder = find.byWidgetPredicate(
+      (w) => w is CustomPaint && w.painter is PianoRollPainter,
+    );
+    final seedProject =
+        (tester.widget<CustomPaint>(seedFinder).painter! as PianoRollPainter)
+            .scene
+            .project;
+    seedProject.tracks[0].notes.add(
+      Note(pitch: 60, start: 0, len: 4, vel: 100),
+    );
 
     // Ctrl+3 switches to the arrangement view.
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
@@ -1860,9 +1875,7 @@ void main() {
     },
   );
 
-  testWidgets('drums tab is gone but drum tracks still work', (
-    tester,
-  ) async {
+  testWidgets('drums tab is gone but drum tracks still work', (tester) async {
     await tester.pumpWidget(const VimDawApp());
     await tester.pump();
 
@@ -2181,7 +2194,7 @@ void main() {
     // Toggle LMMS multi-window split mode (shows Song Editor, B+B, Piano Roll)
     await tester.tap(find.byKey(const Key('split-toggle')));
     await tester.pump();
-    expect(find.text('SONG-EDITOR'), findsOneWidget);
+    expect(find.text('SONG-EDITOR'), findsNWidgets(2));
     expect(find.text('BEAT+BASSLINE EDITOR'), findsOneWidget);
   });
 

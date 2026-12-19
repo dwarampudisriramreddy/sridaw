@@ -1987,9 +1987,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   /// Channel a note preview plays on: GM channel 10 for a drum track,
   /// otherwise the active track's own channel.
-  int get _previewChannel => isDrumTrack(_project.track)
-      ? drumMidiChannel
-      : _project.track.channel;
+  int get _previewChannel =>
+      isDrumTrack(_project.track) ? drumMidiChannel : _project.track.channel;
 
   void _play() {
     _playTimer?.cancel();
@@ -5326,7 +5325,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   'move it (the rest of the selection follows)',
                 ),
                 ('long-press a note', 'select it for lyrics'),
-                ('Lyric button', 'type words; syllables auto-fill selected notes'),
+                (
+                  'Lyric button',
+                  'type words; syllables auto-fill selected notes',
+                ),
                 ('triple-tap a note', 'arm chord mode, then pick a quality'),
                 ('drag the gutter / ruler', 'scroll pitches / time'),
                 ('mouse wheel / trackpad', 'scroll the roll'),
@@ -5993,6 +5995,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   Widget _instrumentChip() {
     final drum = _project.track.channel == drumMidiChannel;
+    final name = drum
+        ? gmDrumKitName(_project.track.instrument)
+        : gmProgramName(_project.track.instrument);
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 64;
@@ -6014,11 +6019,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               children: [
                 Flexible(
                   child: Text(
-                    compact
-                        ? (drum ? 'KIT' : 'GM')
-                        : (drum
-                              ? gmDrumKitName(_project.track.instrument)
-                              : gmProgramName(_project.track.instrument)),
+                    name,
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                     style: DawFonts.mono(size: 10, color: DawColors.text),
@@ -6039,8 +6040,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       },
     );
   }
-
-
 
   // -------------------------------------------------------------- tab bar
   Widget _buildTabs() {

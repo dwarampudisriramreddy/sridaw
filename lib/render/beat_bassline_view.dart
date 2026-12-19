@@ -114,90 +114,125 @@ class _BeatBasslineViewState extends State<BeatBasslineView> {
   }
 
   Widget _buildToolbar(int totalBars) {
-    return Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: const BoxDecoration(
-        color: DawColors.surfaceAlt,
-        border: Border(bottom: BorderSide(color: DawColors.borderDark)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.grid_on_rounded, size: 15, color: widget.accent.accent),
-          const SizedBox(width: 6),
-          Text(
-            'BEAT+BASSLINE',
-            style: DawFonts.mono(
-              size: 11,
-              weight: FontWeight.w700,
-              color: DawColors.text,
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 420;
+        return Container(
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: const BoxDecoration(
+            color: DawColors.surfaceAlt,
+            border: Border(bottom: BorderSide(color: DawColors.borderDark)),
           ),
-          const SizedBox(width: 12),
-          // Bar pattern selector
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (var b = 0; b < totalBars; b++)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: GestureDetector(
-                        onTap: () => setState(() => _selectedBar = b),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: lmmsBevelDecoration(
-                            color: _selectedBar == b
-                                ? widget.accent.accent.withValues(alpha: 0.2)
-                                : DawColors.surface,
-                            borderColor: _selectedBar == b
-                                ? widget.accent.accent
-                                : DawColors.border,
-                            radius: 3,
-                          ),
-                          child: Text(
-                            'BAR ${b + 1}',
-                            style: DawFonts.mono(
-                              size: 9,
-                              weight: FontWeight.w700,
-                              color: _selectedBar == b
-                                  ? widget.accent.accent
-                                  : DawColors.textDim,
+          child: Row(
+            children: [
+              Icon(
+                Icons.grid_on_rounded,
+                size: 15,
+                color: widget.accent.accent,
+              ),
+              if (!compact) ...[
+                const SizedBox(width: 6),
+                Text(
+                  'BEAT+BASSLINE',
+                  style: DawFonts.mono(
+                    size: 11,
+                    weight: FontWeight.w700,
+                    color: DawColors.text,
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (var b = 0; b < totalBars; b++)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 4),
+                          child: GestureDetector(
+                            onTap: () => setState(() => _selectedBar = b),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: lmmsBevelDecoration(
+                                color: _selectedBar == b
+                                    ? widget.accent.accent.withValues(
+                                        alpha: 0.2,
+                                      )
+                                    : DawColors.surface,
+                                borderColor: _selectedBar == b
+                                    ? widget.accent.accent
+                                    : DawColors.border,
+                                radius: 3,
+                              ),
+                              child: Text(
+                                'BAR ${b + 1}',
+                                style: DawFonts.mono(
+                                  size: 9,
+                                  weight: FontWeight.w700,
+                                  color: _selectedBar == b
+                                      ? widget.accent.accent
+                                      : DawColors.textDim,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
+                    ],
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              _actionPill(
+                '+ TRACK',
+                widget.onAddTrack,
+                compact: compact,
+                compactIcon: Icons.add,
+              ),
+              const SizedBox(width: 6),
+              _actionPill(
+                '+ KIT',
+                widget.onAddDrumTrack,
+                compact: compact,
+                compactIcon: Icons.music_note,
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          _actionPill('+ TRACK', widget.onAddTrack),
-          const SizedBox(width: 6),
-          _actionPill('+ KIT', widget.onAddDrumTrack),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  Widget _actionPill(String label, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: lmmsBevelDecoration(color: DawColors.surface, radius: 3),
-        child: Text(
-          label,
-          style: DawFonts.mono(
-            size: 9,
-            weight: FontWeight.w700,
-            color: widget.accent.accent,
+  Widget _actionPill(
+    String label,
+    VoidCallback onTap, {
+    bool compact = false,
+    IconData compactIcon = Icons.add,
+  }) {
+    return Tooltip(
+      message: label,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 5 : 8,
+            vertical: 4,
           ),
+          decoration: lmmsBevelDecoration(color: DawColors.surface, radius: 3),
+          child: compact
+              ? Icon(compactIcon, size: 13, color: widget.accent.accent)
+              : Text(
+                  label,
+                  style: DawFonts.mono(
+                    size: 9,
+                    weight: FontWeight.w700,
+                    color: widget.accent.accent,
+                  ),
+                ),
         ),
       ),
     );
@@ -321,7 +356,9 @@ class _BeatBasslineViewState extends State<BeatBasslineView> {
                               style: DawFonts.body(
                                 size: 11,
                                 weight: FontWeight.w700,
-                                color: active ? DawColors.text : DawColors.textDim,
+                                color: active
+                                    ? DawColors.text
+                                    : DawColors.textDim,
                               ),
                             ),
                             Text(
@@ -413,7 +450,10 @@ class _BeatBasslineViewState extends State<BeatBasslineView> {
               GestureDetector(
                 onTap: () => widget.onOpenTrackInRoll(index),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 6,
+                  ),
                   decoration: lmmsBevelDecoration(
                     color: DawColors.surfaceAlt,
                     radius: 3,
@@ -441,10 +481,15 @@ class _BeatBasslineViewState extends State<BeatBasslineView> {
     required Color color,
   }) {
     final hasNote = track.notes.any(
-      (n) => n.start <= step && n.end > step && (!isDrumTrack(track) || n.pitch == pitch),
+      (n) =>
+          n.start <= step &&
+          n.end > step &&
+          (!isDrumTrack(track) || n.pitch == pitch),
     );
     final isPlayhead = widget.isPlaying && widget.playCol == step;
-    final baseBg = beatGroup ? const Color(0xFF2D3540) : const Color(0xFF21262E);
+    final baseBg = beatGroup
+        ? const Color(0xFF2D3540)
+        : const Color(0xFF21262E);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
