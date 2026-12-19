@@ -175,9 +175,8 @@ class Keymap {
         return DawAction.cutSelection;
       case LogicalKeyboardKey.keyR:
         return DawAction.replacePitch;
-
-      case LogicalKeyboardKey.keyO:
-        return DawAction.openClip;
+      case LogicalKeyboardKey.keyP:
+        return shift ? DawAction.pasteAfter : DawAction.openClip;
       case LogicalKeyboardKey.keyU:
         return DawAction.undo;
       case LogicalKeyboardKey.keyY:

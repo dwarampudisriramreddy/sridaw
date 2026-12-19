@@ -183,7 +183,7 @@ class _MixerViewState extends State<MixerView> {
             final showSideRack = constraints.maxWidth >= 560;
             return Column(
               children: [
-                _buildHeader(showSideRack),
+                _buildHeader(showSideRack, constraints.maxWidth),
                 Expanded(
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -210,7 +210,8 @@ class _MixerViewState extends State<MixerView> {
     );
   }
 
-  Widget _buildHeader(bool wide) {
+  Widget _buildHeader(bool wide, double width) {
+    final compact = width < 400;
     final selected = _channels[_selectedChannel];
     return Container(
       height: 36,
@@ -232,12 +233,19 @@ class _MixerViewState extends State<MixerView> {
             ),
           ),
           const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: lmmsBevelDecoration(color: DawColors.lcdBg, recessed: true),
-            child: Text(
-              'CH ${_selectedChannel == 0 ? 'M' : _selectedChannel}: ${selected.name}',
-              style: DawFonts.mono(size: 9.5, color: widget.accent.accent),
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: lmmsBevelDecoration(
+                color: DawColors.lcdBg,
+                recessed: true,
+              ),
+              child: Text(
+                'CH ${_selectedChannel == 0 ? 'M' : _selectedChannel}: ${selected.name}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: DawFonts.mono(size: 9.5, color: widget.accent.accent),
+              ),
             ),
           ),
           const Spacer(),
@@ -251,7 +259,9 @@ class _MixerViewState extends State<MixerView> {
                   borderColor: _showFxDrawer ? widget.accent.accent : DawColors.border,
                 ),
                 child: Text(
-                  'FX RACK (${selected.effects.length})',
+                  compact
+                      ? 'FX'
+                      : 'FX RACK (${selected.effects.length})',
                   style: DawFonts.mono(
                     size: 9,
                     weight: FontWeight.w700,

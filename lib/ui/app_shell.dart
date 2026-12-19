@@ -46,6 +46,7 @@ import '../theory/raga_data.dart';
 import '../theory/raga_phrases.dart';
 import '../theory/pattern_library.dart';
 import '../theory/theory_commands.dart' as tc;
+import 'app_logo.dart';
 import 'daw_theme.dart';
 import 'focus_manager.dart' as focus_mgr;
 
@@ -5689,21 +5690,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
           return Row(
             children: [
-              // LMMS brand badge with active power LED
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _accent.accent,
-                  boxShadow: [
-                    BoxShadow(
-                      color: _accent.accent.withValues(alpha: 0.6),
-                      blurRadius: 5,
-                    ),
-                  ],
+              // Brand badge: piano-roll logo on wide chrome, LED dot when tight.
+              if (showBrand)
+                AppLogo(size: 18, accent: _accent.accent)
+              else
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _accent.accent,
+                    boxShadow: [
+                      BoxShadow(
+                        color: _accent.accent.withValues(alpha: 0.6),
+                        blurRadius: 5,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
               const SizedBox(width: 6),
               if (showBrand)
                 Text(
