@@ -52,6 +52,16 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle*', 'android/**/gradle-wrapper.properties', 'android/**/settings.gradle*', 'android/gradle.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Analyze (fail fast on compile errors)
         run: flutter analyze --no-fatal-warnings --no-fatal-infos
 
@@ -61,7 +71,17 @@ jobs:
       - name: Build debug APK (for crash logging / adb logcat)
         run: |
           df -h
-          flutter build apk --debug
+          attempt=1
+          max=3
+          until flutter build apk --debug; do
+            if [ "$attempt" -ge "$max" ]; then
+              echo "Build failed after $attempt attempts"
+              exit 1
+            fi
+            echo "Build failed (attempt $attempt/$max), retrying in 60s..."
+            attempt=$((attempt+1))
+            sleep 60
+          done
           df -h
 
       - name: Upload debug APK
